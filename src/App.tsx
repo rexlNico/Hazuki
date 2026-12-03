@@ -1,51 +1,135 @@
-import { useState } from "react";
-import reactLogo from "./assets/react.svg";
-import { invoke } from "@tauri-apps/api/core";
+import { useEffect, useState } from "react";
+import {
+  formatGameTime,
+  getStatus,
+  listGames,
+  onGameEvent,
+  onGameSaved,
+  onStatus,
+  queueName,
+  recordingsRoot,
+  type GameEvent,
+  type GameSummary,
+  type Status,
+} from "./api";
 import "./App.css";
 
-function App() {
-  const [greetMsg, setGreetMsg] = useState("");
-  const [name, setName] = useState("");
+const MAX_FEED = 50;
 
-  async function greet() {
-    // Learn more about Tauri commands at https://tauri.app/develop/calling-rust/
-    setGreetMsg(await invoke("greet", { name }));
+function describeEvent(e: GameEvent): string {
+  switch (e.EventName) {
+    case "ChampionKill":
+      return `${e.KillerName} killed ${e.VictimName}`;
+    case "Multikill":
+      return `${e.KillerName} multikill ×${e.KillStreak}`;
+    case "DragonKill":
+      return `${e.KillerName} slew ${e.DragonType ?? ""} dragon`;
+    case "BaronKill":
+      return `${e.KillerName} slew Baron`;
+    case "HeraldKill":
+      return `${e.KillerName} slew Herald`;
+    case "TurretKilled":
+      return `${e.KillerName} destroyed a turret`;
+    case "InhibKilled":
+      return `${e.KillerName} destroyed an inhibitor`;
+    case "GameEnd":
+      return `Game ended: ${e.Result}`;
+    default:
+      return e.EventName;
   }
+}
+
+export default function App() {
+  const [status, setStatus] = useState<Status | null>(null);
+  const [feed, setFeed] = useState<GameEvent[]>([]);
+  const [games, setGames] = useState<GameSummary[]>([]);
+  const [root, setRoot] = useState("");
+
+  useEffect(() => {
+    getStatus().then(setStatus);
+    listGames().then(setGames);
+    recordingsRoot().then(setRoot);
+
+    const unlisten = [
+      onStatus(setStatus),
+      onGameEvent((e) => setFeed((f) => [e, ...f].slice(0, MAX_FEED))),
+      onGameSaved(() => {
+        setFeed([]);
+        listGames().then(setGames);
+      }),
+    ];
+    return () => unlisten.forEach((p) => p.then((fn) => fn()));
+  }, []);
+
+  const inGame = status?.gameId != null;
 
   return (
-    <main className="container">
-      <h1>Welcome to Tauri + React</h1>
+    <main className="app">
+      <header className="app-header">
+        <h1>Hazuki</h1>
+        <div className="pills">
+          <span className={`pill ${status?.clientConnected ? "ok" : "off"}`}>
+            {status?.clientConnected ? "Client connected" : "Client not found"}
+          </span>
+          {status?.phase && <span className="pill">{status.phase}</span>}
+          {status?.recording && <span className="pill rec">● REC</span>}
+        </div>
+      </header>
 
-      <div className="row">
-        <a href="https://vite.dev" target="_blank">
-          <img src="/vite.svg" className="logo vite" alt="Vite logo" />
-        </a>
-        <a href="https://tauri.app" target="_blank">
-          <img src="/tauri.svg" className="logo tauri" alt="Tauri logo" />
-        </a>
-        <a href="https://react.dev" target="_blank">
-          <img src={reactLogo} className="logo react" alt="React logo" />
-        </a>
-      </div>
-      <p>Click on the Tauri, Vite, and React logos to learn more.</p>
+      <section className="card">
+        <h2>Current game</h2>
+        {inGame ? (
+          <p>
+            {status?.champion ?? "Loading…"} · {queueName(status?.queueId ?? null)} ·{" "}
+            {status?.eventCount} events
+          </p>
+        ) : (
+          <p className="muted">Waiting for a game to start…</p>
+        )}
+        {feed.length > 0 && (
+          <ul className="feed">
+            {feed.map((e) => (
+              <li key={e.EventID}>
+                <span className="time">{formatGameTime(e.EventTime)}</span>
+                {describeEvent(e)}
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
 
-      <form
-        className="row"
-        onSubmit={(e) => {
-          e.preventDefault();
-          greet();
-        }}
-      >
-        <input
-          id="greet-input"
-          onChange={(e) => setName(e.currentTarget.value)}
-          placeholder="Enter a name..."
-        />
-        <button type="submit">Greet</button>
-      </form>
-      <p>{greetMsg}</p>
+      <section className="card">
+        <h2>Recorded games</h2>
+        <p className="muted small">{root}</p>
+        {games.length === 0 ? (
+          <p className="muted">No games yet.</p>
+        ) : (
+          <table className="games">
+            <thead>
+              <tr>
+                <th>Date</th>
+                <th>Champion</th>
+                <th>Queue</th>
+                <th>Result</th>
+                <th>Events</th>
+              </tr>
+            </thead>
+            <tbody>
+              {games.map((g) => (
+                <tr key={g.id}>
+                  <td>{new Date(g.startedAt).toLocaleString()}</td>
+                  <td>{g.champion ?? "—"}</td>
+                  <td>{queueName(g.queueId)}</td>
+                  <td className={g.result === "Win" ? "win" : g.result === "Lose" ? "loss" : ""}>
+                    {g.result ?? "—"}
+                  </td>
+                  <td>{g.eventCount}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </section>
     </main>
   );
 }
-
-export default App;

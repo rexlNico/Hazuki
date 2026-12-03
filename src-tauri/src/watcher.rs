@@ -1,0 +1,306 @@
+//! Game lifecycle state machine.
+//!
+//! Polls the League client for the gameflow phase, starts the recorder when a
+//! game begins, collects live events while it runs, and saves the game record
+//! (with end-of-game stats) once it ends.
+
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+use chrono::Utc;
+use serde::Serialize;
+use tauri::{AppHandle, Emitter, Manager};
+
+use crate::lcu::{self, LcuClient};
+use crate::live::{GameEvent, LiveClient};
+use crate::recorder::Recorder;
+use crate::session::GameRecord;
+
+const TICK: Duration = Duration::from_secs(1);
+const DISCOVER_EVERY: Duration = Duration::from_secs(5);
+const SNAPSHOT_EVERY: Duration = Duration::from_secs(10);
+/// Consecutive failed live polls (after it was reachable) that mean the game closed.
+const LIVE_LOST_TICKS: u32 = 10;
+/// How long to wait for end-of-game stats before saving without them.
+const EOG_TIMEOUT: Duration = Duration::from_secs(90);
+
+pub const EVT_STATUS: &str = "hazuki://status";
+pub const EVT_GAME_EVENT: &str = "hazuki://game-event";
+pub const EVT_GAME_SAVED: &str = "hazuki://game-saved";
+
+const IN_GAME_PHASES: &[&str] = &["GameStart", "InProgress", "Reconnect"];
+
+#[derive(Debug, Clone, Default, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Status {
+    pub client_connected: bool,
+    pub phase: Option<String>,
+    pub recording: bool,
+    pub game_id: Option<String>,
+    pub champion: Option<String>,
+    pub queue_id: Option<i64>,
+    pub event_count: usize,
+}
+
+struct ActiveGame {
+    record: GameRecord,
+    recording_started: Instant,
+    live_seen: bool,
+    live_failures: u32,
+    last_snapshot: Option<Instant>,
+}
+
+struct AwaitingStats {
+    record: GameRecord,
+    deadline: Instant,
+}
+
+enum State {
+    Idle,
+    InGame(ActiveGame),
+    AwaitingStats(AwaitingStats),
+}
+
+pub struct Watcher {
+    app: AppHandle,
+    recorder: Box<dyn Recorder>,
+    recordings_root: PathBuf,
+    lcu: Option<LcuClient>,
+    last_discover: Option<Instant>,
+    live: LiveClient,
+    phase: Option<String>,
+    state: State,
+    last_status: Option<Status>,
+}
+
+impl Watcher {
+    pub fn new(app: AppHandle, recorder: Box<dyn Recorder>, recordings_root: PathBuf) -> anyhow::Result<Self> {
+        Ok(Self {
+            app,
+            recorder,
+            recordings_root,
+            lcu: None,
+            last_discover: None,
+            live: LiveClient::new()?,
+            phase: None,
+            state: State::Idle,
+            last_status: None,
+        })
+    }
+
+    pub async fn run(mut self) {
+        log::info!("watcher started, recordings at {}", self.recordings_root.display());
+        let mut interval = tokio::time::interval(TICK);
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            interval.tick().await;
+            self.tick().await;
+            self.publish_status();
+        }
+    }
+
+    async fn tick(&mut self) {
+        self.refresh_phase().await;
+
+        let state = std::mem::replace(&mut self.state, State::Idle);
+        self.state = match state {
+            State::Idle => self.on_idle().await,
+            State::InGame(game) => self.on_in_game(game).await,
+            State::AwaitingStats(wait) => self.on_awaiting_stats(wait).await,
+        };
+    }
+
+    async fn refresh_phase(&mut self) {
+        if self.lcu.is_none() {
+            let due = self.last_discover.is_none_or(|t| t.elapsed() >= DISCOVER_EVERY);
+            if !due {
+                return;
+            }
+            self.last_discover = Some(Instant::now());
+            if let Some(creds) = lcu::discover() {
+                match LcuClient::new(creds) {
+                    Ok(client) => {
+                        log::info!("connected to League client on port {}", client.credentials().port);
+                        self.lcu = Some(client);
+                    }
+                    Err(e) => log::warn!("failed to build LCU client: {e:#}"),
+                }
+            }
+        }
+
+        if let Some(lcu) = &self.lcu {
+            match lcu.gameflow_phase().await {
+                Ok(phase) => {
+                    if self.phase.as_deref() != Some(phase.as_str()) {
+                        log::info!("gameflow phase: {phase}");
+                    }
+                    self.phase = Some(phase);
+                }
+                Err(e) => {
+                    log::info!("lost League client: {e:#}");
+                    self.lcu = None;
+                    self.phase = None;
+                }
+            }
+        }
+    }
+
+    fn in_game_phase(&self) -> bool {
+        self.phase.as_deref().is_some_and(|p| IN_GAME_PHASES.contains(&p))
+    }
+
+    async fn on_idle(&mut self) -> State {
+        if !self.in_game_phase() {
+            return State::Idle;
+        }
+        let session = match &self.lcu {
+            Some(lcu) => lcu.gameflow_session().await.unwrap_or_default(),
+            None => serde_json::Value::Null,
+        };
+        let record = GameRecord::new(&session);
+        log::info!(
+            "game started (queue {:?}, mode {:?}) -> {}",
+            record.queue_id,
+            record.game_mode,
+            record.id
+        );
+
+        let dir = record.dir(&self.recordings_root);
+        if let Err(e) = std::fs::create_dir_all(&dir) {
+            log::error!("cannot create {}: {e:#}", dir.display());
+        }
+        if let Err(e) = self.recorder.start(&dir.join("video")) {
+            log::error!("recorder failed to start: {e:#}");
+        }
+
+        State::InGame(ActiveGame {
+            record,
+            recording_started: Instant::now(),
+            live_seen: false,
+            live_failures: 0,
+            last_snapshot: None,
+        })
+    }
+
+    async fn on_in_game(&mut self, mut game: ActiveGame) -> State {
+        match self.live.events().await {
+            Ok(events) => {
+                game.live_seen = true;
+                game.live_failures = 0;
+                self.merge_events(&mut game.record, events);
+
+                if game.record.game_time_offset.is_none()
+                    && let Ok(t) = self.live.game_time().await {
+                        // gameTime stays 0 during the loading screen.
+                        if t > 0.0 {
+                            let video_t = game.recording_started.elapsed().as_secs_f64();
+                            game.record.game_time_offset = Some(video_t - t);
+                            log::info!("game clock synced: offset {:.2}s", video_t - t);
+                        }
+                    }
+
+                if game.last_snapshot.is_none_or(|t| t.elapsed() >= SNAPSHOT_EVERY)
+                    && let Ok(snapshot) = self.live.all_game_data().await {
+                        game.record.apply_snapshot(snapshot);
+                        game.last_snapshot = Some(Instant::now());
+                    }
+            }
+            Err(_) if game.live_seen => game.live_failures += 1,
+            Err(_) => {}
+        }
+
+        let phase_ended = self.lcu.is_some() && !self.in_game_phase();
+        let game_closed = game.live_seen && game.live_failures >= LIVE_LOST_TICKS;
+        if !(phase_ended || game_closed) {
+            return State::InGame(game);
+        }
+
+        log::info!(
+            "game ended ({}), {} events",
+            if phase_ended { "phase change" } else { "game process gone" },
+            game.record.events.len()
+        );
+        if let Err(e) = self.recorder.stop() {
+            log::error!("recorder failed to stop: {e:#}");
+        }
+        game.record.ended_at = Some(Utc::now());
+        // Save immediately so a crash while waiting for stats loses nothing.
+        if let Err(e) = game.record.save(&self.recordings_root) {
+            log::error!("failed to save game record: {e:#}");
+        }
+        State::AwaitingStats(AwaitingStats {
+            record: game.record,
+            deadline: Instant::now() + EOG_TIMEOUT,
+        })
+    }
+
+    async fn on_awaiting_stats(&mut self, mut wait: AwaitingStats) -> State {
+        let timed_out = Instant::now() >= wait.deadline;
+        let stats = match (&self.lcu, self.phase.as_deref()) {
+            (Some(lcu), Some("EndOfGame")) => lcu.eog_stats().await.ok(),
+            _ => None,
+        };
+        // A new game started before stats arrived: save what we have.
+        let new_game = self.in_game_phase();
+
+        if stats.is_none() && !timed_out && !new_game {
+            return State::AwaitingStats(wait);
+        }
+        if stats.is_none() {
+            log::warn!("saving game without end-of-game stats");
+        }
+        wait.record.eog_stats = stats;
+        wait.record.resolve_result();
+        match wait.record.save(&self.recordings_root) {
+            Ok(path) => {
+                log::info!("game saved: {}", path.display());
+                let _ = self.app.emit(EVT_GAME_SAVED, &wait.record.id);
+            }
+            Err(e) => log::error!("failed to save game record: {e:#}"),
+        }
+        State::Idle
+    }
+
+    fn merge_events(&self, record: &mut GameRecord, events: Vec<GameEvent>) {
+        let known = record.events.last().map(|e| e.id);
+        for event in events {
+            if known.is_some_and(|k| event.id <= k) {
+                continue;
+            }
+            let _ = self.app.emit(EVT_GAME_EVENT, &event);
+            record.events.push(event);
+        }
+    }
+
+    pub fn status(&self) -> Status {
+        let record = match &self.state {
+            State::InGame(g) => Some(&g.record),
+            State::AwaitingStats(w) => Some(&w.record),
+            State::Idle => None,
+        };
+        Status {
+            client_connected: self.lcu.is_some(),
+            phase: self.phase.clone(),
+            recording: self.recorder.is_recording(),
+            game_id: record.map(|r| r.id.clone()),
+            champion: record.and_then(|r| r.champion.clone()),
+            queue_id: record.and_then(|r| r.queue_id),
+            event_count: record.map_or(0, |r| r.events.len()),
+        }
+    }
+
+    fn publish_status(&mut self) {
+        let status = self.status();
+        if self.last_status.as_ref() != Some(&status) {
+            let _ = self.app.emit(EVT_STATUS, &status);
+            if let Some(state) = self.app.try_state::<SharedStatus>() {
+                *state.0.lock().unwrap() = status.clone();
+            }
+            self.last_status = Some(status);
+        }
+    }
+}
+
+/// Latest status, readable by the frontend on startup via the `get_status` command.
+#[derive(Default)]
+pub struct SharedStatus(pub std::sync::Mutex<Status>);

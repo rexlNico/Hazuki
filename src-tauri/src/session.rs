@@ -1,0 +1,178 @@
+//! The persisted record of one game: metadata, in-game events and stats.
+//! Saved as `<recordings>/<id>/game.json` next to the video.
+
+use std::path::{Path, PathBuf};
+
+use anyhow::Result;
+use chrono::{DateTime, Local, Utc};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::live::GameEvent;
+
+pub const RECORD_FILE: &str = "game.json";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GameRecord {
+    /// Folder name, also the stable id: `YYYY-MM-DD_HH-MM-SS`.
+    pub id: String,
+    pub started_at: DateTime<Utc>,
+    pub ended_at: Option<DateTime<Utc>>,
+    pub game_id: Option<u64>,
+    pub queue_id: Option<i64>,
+    pub game_mode: Option<String>,
+    pub map_id: Option<i64>,
+    /// Riot ID of the recording player (`Name#TAG`).
+    pub player: Option<String>,
+    pub champion: Option<String>,
+    /// `"Win"` / `"Lose"` when known.
+    pub result: Option<String>,
+    /// Video file name inside the game folder, once a real recorder is wired in.
+    pub video_file: Option<String>,
+    /// `video_seconds = event.time + game_time_offset`.
+    pub game_time_offset: Option<f64>,
+    pub events: Vec<GameEvent>,
+    /// Last `allgamedata` snapshot (final scoreboard, items, runes).
+    pub live_snapshot: Option<Value>,
+    /// LCU end-of-game stats block.
+    pub eog_stats: Option<Value>,
+}
+
+impl GameRecord {
+    pub fn new(session: &Value) -> Self {
+        let now = Local::now();
+        let game = &session["gameData"];
+        Self {
+            id: now.format("%Y-%m-%d_%H-%M-%S").to_string(),
+            started_at: now.with_timezone(&Utc),
+            ended_at: None,
+            game_id: game["gameId"].as_u64().filter(|id| *id != 0),
+            queue_id: game["queue"]["id"].as_i64(),
+            game_mode: game["queue"]["gameMode"]
+                .as_str()
+                .or_else(|| session["map"]["gameMode"].as_str())
+                .map(str::to_owned),
+            map_id: session["map"]["id"].as_i64(),
+            player: None,
+            champion: None,
+            result: None,
+            video_file: None,
+            game_time_offset: None,
+            events: Vec::new(),
+            live_snapshot: None,
+            eog_stats: None,
+        }
+    }
+
+    pub fn dir(&self, root: &Path) -> PathBuf {
+        root.join(&self.id)
+    }
+
+    /// Fill player/champion from an `allgamedata` snapshot.
+    pub fn apply_snapshot(&mut self, snapshot: Value) {
+        let active = &snapshot["activePlayer"];
+        let me = active["riotId"]
+            .as_str()
+            .or_else(|| active["summonerName"].as_str())
+            .map(str::to_owned);
+        if let Some(me) = &me {
+            let champion = snapshot["allPlayers"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|p| {
+                    p["riotId"].as_str() == Some(me) || p["summonerName"].as_str() == Some(me)
+                })
+                .and_then(|p| p["championName"].as_str())
+                .map(str::to_owned);
+            self.champion = champion.or(self.champion.take());
+        }
+        self.player = me.or(self.player.take());
+        self.live_snapshot = Some(snapshot);
+    }
+
+    /// Determine win/loss from the `GameEnd` event or the end-of-game stats.
+    pub fn resolve_result(&mut self) {
+        if self.result.is_some() {
+            return;
+        }
+        self.result = self
+            .events
+            .iter()
+            .find(|e| e.name == "GameEnd")
+            .and_then(|e| e.data.get("Result"))
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        if self.result.is_none()
+            && let Some(eog) = &self.eog_stats {
+                let my_team = eog["localPlayer"]["teamId"].as_i64();
+                let won = eog["teams"].as_array().into_iter().flatten().find_map(|t| {
+                    (t["teamId"].as_i64() == my_team && my_team.is_some())
+                        .then(|| t["isWinningTeam"].as_bool())
+                        .flatten()
+                });
+                self.result = won.map(|w| if w { "Win" } else { "Lose" }.to_string());
+            }
+    }
+
+    pub fn save(&self, root: &Path) -> Result<PathBuf> {
+        let dir = self.dir(root);
+        std::fs::create_dir_all(&dir)?;
+        let path = dir.join(RECORD_FILE);
+        let tmp = dir.join(format!("{RECORD_FILE}.tmp"));
+        std::fs::write(&tmp, serde_json::to_vec_pretty(self)?)?;
+        std::fs::rename(&tmp, &path)?;
+        Ok(path)
+    }
+}
+
+/// Default recordings root: `<Videos>/Hazuki`.
+pub fn default_recordings_root() -> PathBuf {
+    dirs::video_dir()
+        .or_else(dirs::home_dir)
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("Hazuki")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn reads_session_and_snapshot() {
+        let session = json!({
+            "gameData": {"gameId": 42, "queue": {"id": 420, "gameMode": "CLASSIC"}},
+            "map": {"id": 11}
+        });
+        let mut rec = GameRecord::new(&session);
+        assert_eq!(rec.game_id, Some(42));
+        assert_eq!(rec.queue_id, Some(420));
+        assert_eq!(rec.game_mode.as_deref(), Some("CLASSIC"));
+
+        rec.apply_snapshot(json!({
+            "activePlayer": {"riotId": "Me#EUW"},
+            "allPlayers": [
+                {"riotId": "Other#EUW", "championName": "Zed"},
+                {"riotId": "Me#EUW", "championName": "Ahri"}
+            ]
+        }));
+        assert_eq!(rec.player.as_deref(), Some("Me#EUW"));
+        assert_eq!(rec.champion.as_deref(), Some("Ahri"));
+    }
+
+    #[test]
+    fn result_from_eog_when_no_game_end_event() {
+        let mut rec = GameRecord::new(&json!({}));
+        rec.eog_stats = Some(json!({
+            "localPlayer": {"teamId": 200},
+            "teams": [
+                {"teamId": 100, "isWinningTeam": true},
+                {"teamId": 200, "isWinningTeam": false}
+            ]
+        }));
+        rec.resolve_result();
+        assert_eq!(rec.result.as_deref(), Some("Lose"));
+    }
+}
