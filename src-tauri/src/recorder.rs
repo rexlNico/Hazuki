@@ -16,6 +16,8 @@ pub trait Recorder: Send {
     /// Stop recording and finalize the file.
     fn stop(&mut self) -> Result<()>;
     fn is_recording(&self) -> bool;
+    /// New settings; applied from the next recording on.
+    fn set_config(&mut self, _config: crate::obs_recorder::RecorderConfig) {}
 }
 
 #[derive(Default)]

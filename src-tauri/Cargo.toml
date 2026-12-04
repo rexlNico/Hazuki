@@ -36,6 +36,7 @@ reqwest = { version = "0.13.5", default-features = false, features = ["rustls", 
 tauri-plugin-log = "2.10.2"
 libobs-wrapper = { version = "10.0.2", default-features = false, features = ["enable_runtime", "logging_crash_handler"] }
 libobs-simple = "9.0.1"
+tauri-plugin-dialog = "2.9.0"
 
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration

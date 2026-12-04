@@ -2,6 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   clipSrc,
   deleteClip,
+  deleteGame,
+  deleteRecording,
   exportClip,
   formatTime,
   generateClips,
@@ -10,6 +12,7 @@ import {
   openClip,
   queueName,
   revealClip,
+  setFavorite,
   videoSrc,
   type AudioChoice,
   type Clip,
@@ -55,11 +58,7 @@ export default function GameView({ id, onBack }: { id: string; onBack: () => voi
           ← Library
         </button>
         {detail && <GameTitle detail={detail} />}
-        {detail && (
-          <button className="btn ghost" onClick={() => revealClip(id)}>
-            Open folder
-          </button>
-        )}
+        {detail && <GameActions detail={detail} reload={reload} onDeleted={onBack} />}
       </header>
       {error && <p className="error">Could not load game: {error}</p>}
       {detail && <GameBody detail={detail} reload={reload} />}
@@ -77,6 +76,63 @@ function GameTitle({ detail: { record: r } }: { detail: GameDetail }) {
       <span className="muted">
         {queueName(r.queueId)} · {new Date(r.startedAt).toLocaleString()}
       </span>
+    </div>
+  );
+}
+
+function GameActions(props: { detail: GameDetail; reload: () => void; onDeleted: () => void }) {
+  const { record } = props.detail;
+  const [error, setError] = useState<string | null>(null);
+
+  const run = async (fn: () => Promise<void>) => {
+    setError(null);
+    try {
+      await fn();
+    } catch (e) {
+      setError(String(e));
+    }
+  };
+
+  const removeRecording = () =>
+    run(async () => {
+      if (!confirm("Delete the full recording? Clips and stats are kept.")) return;
+      await deleteRecording(record.id);
+      props.reload();
+    });
+
+  const removeGame = () =>
+    run(async () => {
+      if (!confirm("Delete this game completely, including all its clips? This cannot be undone.")) return;
+      await deleteGame(record.id);
+      props.onDeleted();
+    });
+
+  return (
+    <div className="pills">
+      {error && <span className="error small">{error}</span>}
+      <button
+        className={`btn ghost ${record.favorite ? "fav" : ""}`}
+        title="Favourites are never deleted by storage cleanup"
+        onClick={() =>
+          run(async () => {
+            await setFavorite(record.id, !record.favorite);
+            props.reload();
+          })
+        }
+      >
+        {record.favorite ? "★ Favourite" : "☆ Favourite"}
+      </button>
+      <button className="btn ghost" onClick={() => revealClip(record.id)}>
+        Open folder
+      </button>
+      {props.detail.videoPath && (
+        <button className="btn ghost" onClick={removeRecording}>
+          Delete recording
+        </button>
+      )}
+      <button className="btn ghost danger" onClick={removeGame}>
+        Delete game
+      </button>
     </div>
   );
 }
@@ -145,7 +201,11 @@ function GameBody({ detail, reload }: { detail: GameDetail; reload: () => void }
             onTimeUpdate={onTimeUpdate}
           />
         ) : (
-          <div className="video placeholder muted">No video was recorded for this game.</div>
+          <div className="video placeholder muted">
+            {record.videoRemoved
+              ? "The full recording was deleted to save space. Clips and stats are kept."
+              : "No video was recorded for this game."}
+          </div>
         )}
 
         {playingClip ? (

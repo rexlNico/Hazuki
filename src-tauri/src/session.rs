@@ -44,6 +44,12 @@ pub struct GameRecord {
     /// Clips cut from this game (files in `clips/`).
     #[serde(default)]
     pub clips: Vec<Clip>,
+    /// Favourites are never removed by storage cleanup.
+    #[serde(default)]
+    pub favorite: bool,
+    /// The full recording was deleted (manually or by storage cleanup).
+    #[serde(default)]
+    pub video_removed: bool,
 }
 
 impl GameRecord {
@@ -70,6 +76,8 @@ impl GameRecord {
             live_snapshot: None,
             eog_stats: None,
             clips: Vec::new(),
+            favorite: false,
+            video_removed: false,
         }
     }
 

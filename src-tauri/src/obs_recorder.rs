@@ -44,7 +44,7 @@ const PRIORITY_EXE: i64 = 2;
 
 pub const VIDEO_FILE: &str = "video.mp4";
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct RecorderConfig {
     pub width: u32,
     pub height: u32,
@@ -83,6 +83,17 @@ fn encoder_rank(id: &str) -> u8 {
     }
 }
 
+fn video_info(config: &RecorderConfig) -> libobs_wrapper::data::video::ObsVideoInfo {
+    ObsVideoInfoBuilder::new()
+        .base_width(config.width)
+        .base_height(config.height)
+        .output_width(config.width)
+        .output_height(config.height)
+        .fps_num(config.fps)
+        .fps_den(1)
+        .build()
+}
+
 struct Active {
     output: ObsOutputRef,
 }
@@ -91,6 +102,8 @@ pub struct ObsRecorder {
     context: ObsContext,
     scene: ObsSceneRef,
     config: RecorderConfig,
+    /// Settings change waiting to be applied at the next start.
+    pending: Option<RecorderConfig>,
     active: Option<Active>,
     /// Encoder that last started successfully; tried first next time.
     working_encoder: Option<String>,
@@ -99,14 +112,7 @@ pub struct ObsRecorder {
 
 impl ObsRecorder {
     pub fn new(config: RecorderConfig) -> Result<Self> {
-        let video = ObsVideoInfoBuilder::new()
-            .base_width(config.width)
-            .base_height(config.height)
-            .output_width(config.width)
-            .output_height(config.height)
-            .fps_num(config.fps)
-            .fps_den(1)
-            .build();
+        let video = video_info(&config);
         // OBS plugins write runtime config (e.g. win-capture compatibility data);
         // keep it out of the working directory.
         let config_dir = dirs::data_local_dir()
@@ -126,6 +132,7 @@ impl ObsRecorder {
             context,
             scene,
             config,
+            pending: None,
             active: None,
             working_encoder: None,
             attempt: 0,
@@ -260,6 +267,17 @@ impl Recorder for ObsRecorder {
         if self.active.is_some() {
             self.stop()?;
         }
+        if let Some(new) = self.pending.take() {
+            let video_changed = (new.width, new.height, new.fps)
+                != (self.config.width, self.config.height, self.config.fps);
+            if video_changed {
+                match self.context.reset_video(video_info(&new)) {
+                    Ok(()) => log::info!("video reset to {}x{}@{}", new.width, new.height, new.fps),
+                    Err(e) => log::error!("failed to apply new video settings: {e}"),
+                }
+            }
+            self.config = new;
+        }
         self.build_scene()?;
 
         let path = dir.join(VIDEO_FILE);
@@ -298,6 +316,12 @@ impl Recorder for ObsRecorder {
 
     fn is_recording(&self) -> bool {
         self.active.is_some()
+    }
+
+    fn set_config(&mut self, config: RecorderConfig) {
+        if config != self.config {
+            self.pending = Some(config);
+        }
     }
 }
 

@@ -1,0 +1,229 @@
+//! Disk usage and cleanup of full recordings.
+//!
+//! Only `video.mp4` files count toward the cap and are ever deleted
+//! automatically. Game data (`game.json`), clips and favourited games are kept.
+
+use std::path::Path;
+
+use anyhow::{Result, bail};
+use serde::Serialize;
+
+use crate::clips;
+use crate::session::{GameRecord, RECORD_FILE};
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StorageUsage {
+    pub recordings_bytes: u64,
+    pub clips_bytes: u64,
+    pub recording_count: usize,
+    pub game_count: usize,
+    pub cap_bytes: Option<u64>,
+    /// Free space on the drive holding the recordings folder.
+    pub free_bytes: Option<u64>,
+}
+
+struct Entry {
+    record: GameRecord,
+    video_bytes: u64,
+}
+
+fn is_game_dir(name: &str) -> bool {
+    !name.is_empty() && name.chars().all(|c| c.is_ascii_digit() || c == '-' || c == '_')
+}
+
+fn load_entries(root: &Path) -> Vec<Entry> {
+    let Ok(dirs) = std::fs::read_dir(root) else {
+        return Vec::new();
+    };
+    dirs.flatten()
+        .filter(|d| is_game_dir(&d.file_name().to_string_lossy()))
+        .filter_map(|d| {
+            let record: GameRecord =
+                serde_json::from_slice(&std::fs::read(d.path().join(RECORD_FILE)).ok()?).ok()?;
+            let video_bytes = record
+                .video_file
+                .as_ref()
+                .and_then(|f| std::fs::metadata(d.path().join(f)).ok())
+                .map_or(0, |m| m.len());
+            Some(Entry { record, video_bytes })
+        })
+        .collect()
+}
+
+fn dir_size(path: &Path) -> u64 {
+    std::fs::read_dir(path)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| e.metadata().ok())
+        .filter(|m| m.is_file())
+        .map(|m| m.len())
+        .sum()
+}
+
+fn free_space(path: &Path) -> Option<u64> {
+    let disks = sysinfo::Disks::new_with_refreshed_list();
+    let path = std::fs::canonicalize(path).ok()?;
+    // Longest mount point that contains the path (e.g. `D:\`).
+    disks
+        .list()
+        .iter()
+        .filter(|d| path.starts_with(d.mount_point()) || path_on_mount(&path, d.mount_point()))
+        .max_by_key(|d| d.mount_point().as_os_str().len())
+        .map(|d| d.available_space())
+}
+
+/// `canonicalize` yields `\\?\D:\...` on Windows; compare against `D:\` too.
+fn path_on_mount(path: &Path, mount: &Path) -> bool {
+    let p = path.to_string_lossy();
+    let p = p.strip_prefix(r"\\?\").unwrap_or(&p);
+    p.to_ascii_lowercase()
+        .starts_with(&mount.to_string_lossy().to_ascii_lowercase())
+}
+
+pub fn usage(root: &Path, cap_bytes: Option<u64>) -> StorageUsage {
+    let entries = load_entries(root);
+    StorageUsage {
+        recordings_bytes: entries.iter().map(|e| e.video_bytes).sum(),
+        clips_bytes: entries
+            .iter()
+            .map(|e| dir_size(&clips::clips_dir(root, &e.record.id)))
+            .sum(),
+        recording_count: entries.iter().filter(|e| e.video_bytes > 0).count(),
+        game_count: entries.len(),
+        cap_bytes,
+        free_bytes: free_space(root),
+    }
+}
+
+/// Which games' recordings to delete (oldest first) to get under `cap`.
+/// Favourites are never chosen.
+fn plan_cleanup(mut entries: Vec<(String, chrono::DateTime<chrono::Utc>, u64, bool)>, cap: u64) -> Vec<String> {
+    let mut total: u64 = entries.iter().map(|e| e.2).sum();
+    entries.sort_by_key(|e| e.1);
+    let mut doomed = Vec::new();
+    for (id, _, bytes, favorite) in entries {
+        if total <= cap {
+            break;
+        }
+        if favorite || bytes == 0 {
+            continue;
+        }
+        total -= bytes;
+        doomed.push(id);
+    }
+    doomed
+}
+
+/// Delete the oldest non-favourite recordings until under the cap.
+/// Returns the ids whose recordings were removed.
+pub fn enforce_cap(root: &Path, cap_bytes: Option<u64>) -> Result<Vec<String>> {
+    let Some(cap) = cap_bytes else {
+        return Ok(Vec::new());
+    };
+    let entries = load_entries(root)
+        .into_iter()
+        .map(|e| (e.record.id, e.record.started_at, e.video_bytes, e.record.favorite))
+        .collect();
+    let doomed = plan_cleanup(entries, cap);
+    for id in &doomed {
+        if let Err(e) = delete_recording(root, id) {
+            log::warn!("cleanup of {id} failed: {e:#}");
+        }
+    }
+    if !doomed.is_empty() {
+        log::info!("storage cleanup removed {} recording(s)", doomed.len());
+    }
+    Ok(doomed)
+}
+
+/// Remove a game's full recording but keep its data and clips.
+pub fn delete_recording(root: &Path, id: &str) -> Result<()> {
+    clips::update_record(root, id, |r| {
+        if let Some(file) = r.video_file.as_deref() {
+            let path = r.dir(root).join(file);
+            if path.exists() {
+                std::fs::remove_file(path)?;
+            }
+        }
+        r.video_removed = true;
+        Ok(())
+    })
+}
+
+/// Remove a game completely: recording, clips and data.
+pub fn delete_game(root: &Path, id: &str) -> Result<()> {
+    if !is_game_dir(id) {
+        bail!("invalid game id");
+    }
+    let dir = root.join(id);
+    if !dir.join(RECORD_FILE).is_file() {
+        bail!("not a Hazuki game folder");
+    }
+    std::fs::remove_dir_all(dir)?;
+    Ok(())
+}
+
+pub fn set_favorite(root: &Path, id: &str, favorite: bool) -> Result<()> {
+    clips::update_record(root, id, |r| {
+        r.favorite = favorite;
+        Ok(())
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::{TimeZone, Utc};
+
+    fn at(day: u32) -> chrono::DateTime<Utc> {
+        Utc.with_ymd_and_hms(2026, 12, day, 12, 0, 0).unwrap()
+    }
+
+    #[test]
+    fn deletes_oldest_first_skipping_favourites() {
+        let entries = vec![
+            ("c".into(), at(3), 10, false),
+            ("a".into(), at(1), 10, true), // oldest but favourite
+            ("b".into(), at(2), 10, false),
+            ("d".into(), at(4), 10, false),
+        ];
+        // 40 total, cap 20 → remove 20 bytes: b then c.
+        assert_eq!(plan_cleanup(entries, 20), ["b", "c"]);
+    }
+
+    #[test]
+    fn nothing_to_do_under_cap() {
+        let entries = vec![("a".into(), at(1), 10, false)];
+        assert!(plan_cleanup(entries, 50).is_empty());
+    }
+
+    #[test]
+    fn real_cleanup_keeps_data_and_clips() {
+        let root = std::env::temp_dir().join(format!("hazuki-storage-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for (id, day) in [("2026-12-01_10-00-00", 1), ("2026-12-02_10-00-00", 2)] {
+            let mut r = GameRecord::new(&serde_json::json!({}));
+            r.id = id.into();
+            r.started_at = at(day);
+            r.video_file = Some("video.mp4".into());
+            r.save(&root).unwrap();
+            std::fs::write(root.join(id).join("video.mp4"), vec![0u8; 1000]).unwrap();
+            std::fs::create_dir_all(clips::clips_dir(&root, id)).unwrap();
+            std::fs::write(clips::clips_dir(&root, id).join("01-kill.mp4"), b"clip").unwrap();
+        }
+
+        let removed = enforce_cap(&root, Some(1500)).unwrap();
+        assert_eq!(removed, ["2026-12-01_10-00-00"]);
+        let old = root.join("2026-12-01_10-00-00");
+        assert!(!old.join("video.mp4").exists());
+        assert!(old.join(RECORD_FILE).exists());
+        assert!(old.join("clips").join("01-kill.mp4").exists());
+        assert!(root.join("2026-12-02_10-00-00").join("video.mp4").exists());
+
+        let u = usage(&root, Some(1500));
+        assert_eq!((u.recordings_bytes, u.recording_count, u.game_count), (1000, 1, 2));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+}

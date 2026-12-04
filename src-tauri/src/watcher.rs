@@ -19,6 +19,8 @@ use crate::lcu::{self, LcuClient};
 use crate::live::{GameEvent, LiveClient};
 use crate::recorder::SharedRecorder;
 use crate::session::GameRecord;
+use crate::settings::{self, SettingsStore};
+use crate::storage;
 
 const TICK: Duration = Duration::from_secs(1);
 const DISCOVER_EVERY: Duration = Duration::from_secs(5);
@@ -32,6 +34,7 @@ pub const EVT_STATUS: &str = "hazuki://status";
 pub const EVT_GAME_EVENT: &str = "hazuki://game-event";
 pub const EVT_GAME_SAVED: &str = "hazuki://game-saved";
 pub const EVT_CLIPS_READY: &str = "hazuki://clips-ready";
+pub const EVT_STORAGE_CHANGED: &str = "hazuki://storage-changed";
 
 const IN_GAME_PHASES: &[&str] = &["GameStart", "InProgress", "Reconnect"];
 
@@ -49,6 +52,8 @@ pub struct Status {
 
 struct ActiveGame {
     record: GameRecord,
+    /// Recordings folder at game start (settings may change mid-game).
+    root: PathBuf,
     recording_started: Instant,
     live_seen: bool,
     live_failures: u32,
@@ -57,11 +62,14 @@ struct ActiveGame {
 
 struct AwaitingStats {
     record: GameRecord,
+    root: PathBuf,
     deadline: Instant,
 }
 
 enum State {
     Idle,
+    /// In a game whose mode is not being recorded; wait until it ends.
+    Ignored,
     InGame(ActiveGame),
     AwaitingStats(AwaitingStats),
 }
@@ -70,7 +78,7 @@ pub struct Watcher {
     app: AppHandle,
     recorder: SharedRecorder,
     ffmpeg: Option<Arc<Ffmpeg>>,
-    recordings_root: PathBuf,
+    settings: Arc<SettingsStore>,
     lcu: Option<LcuClient>,
     last_discover: Option<Instant>,
     live: LiveClient,
@@ -84,13 +92,13 @@ impl Watcher {
         app: AppHandle,
         recorder: SharedRecorder,
         ffmpeg: Option<Arc<Ffmpeg>>,
-        recordings_root: PathBuf,
+        settings: Arc<SettingsStore>,
     ) -> anyhow::Result<Self> {
         Ok(Self {
             app,
             recorder,
             ffmpeg,
-            recordings_root,
+            settings,
             lcu: None,
             last_discover: None,
             live: LiveClient::new()?,
@@ -101,7 +109,7 @@ impl Watcher {
     }
 
     pub async fn run(mut self) {
-        log::info!("watcher started, recordings at {}", self.recordings_root.display());
+        log::info!("watcher started, recordings at {}", self.settings.root().display());
         let mut interval = tokio::time::interval(TICK);
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
@@ -117,6 +125,8 @@ impl Watcher {
         let state = std::mem::replace(&mut self.state, State::Idle);
         self.state = match state {
             State::Idle => self.on_idle().await,
+            State::Ignored if self.in_game_phase() => State::Ignored,
+            State::Ignored => State::Idle,
             State::InGame(game) => self.on_in_game(game).await,
             State::AwaitingStats(wait) => self.on_awaiting_stats(wait).await,
         };
@@ -170,6 +180,12 @@ impl Watcher {
             None => serde_json::Value::Null,
         };
         let mut record = GameRecord::new(&session);
+        let config = self.settings.get();
+        let mode = settings::mode_of(record.queue_id, record.game_mode.as_deref());
+        if !config.modes.records(mode) {
+            log::info!("not recording {mode:?} game (queue {:?}), disabled in settings", record.queue_id);
+            return State::Ignored;
+        }
         log::info!(
             "game started (queue {:?}, mode {:?}) -> {}",
             record.queue_id,
@@ -177,7 +193,8 @@ impl Watcher {
             record.id
         );
 
-        let dir = record.dir(&self.recordings_root);
+        let root = config.recordings_dir;
+        let dir = record.dir(&root);
         if let Err(e) = std::fs::create_dir_all(&dir) {
             log::error!("cannot create {}: {e:#}", dir.display());
         }
@@ -190,6 +207,7 @@ impl Watcher {
 
         State::InGame(ActiveGame {
             record,
+            root,
             recording_started: Instant::now(),
             live_seen: false,
             live_failures: 0,
@@ -240,11 +258,12 @@ impl Watcher {
         }
         game.record.ended_at = Some(Utc::now());
         // Save immediately so a crash while waiting for stats loses nothing.
-        if let Err(e) = game.record.save(&self.recordings_root) {
+        if let Err(e) = game.record.save(&game.root) {
             log::error!("failed to save game record: {e:#}");
         }
         State::AwaitingStats(AwaitingStats {
             record: game.record,
+            root: game.root,
             deadline: Instant::now() + EOG_TIMEOUT,
         })
     }
@@ -266,30 +285,38 @@ impl Watcher {
         }
         wait.record.set_eog_stats(stats);
         wait.record.resolve_result();
-        match wait.record.save(&self.recordings_root) {
+        match wait.record.save(&wait.root) {
             Ok(path) => {
                 log::info!("game saved: {}", path.display());
                 let _ = self.app.emit(EVT_GAME_SAVED, &wait.record.id);
-                self.spawn_auto_clips(&wait.record);
+                self.spawn_post_processing(&wait.record, wait.root.clone());
             }
             Err(e) => log::error!("failed to save game record: {e:#}"),
         }
         State::Idle
     }
 
-    /// Cut highlight clips in the background once the game is saved.
-    fn spawn_auto_clips(&self, record: &GameRecord) {
-        let Some(ffmpeg) = self.ffmpeg.clone() else { return };
-        if record.video_file.is_none() {
-            return;
-        }
-        let (app, root, id) = (self.app.clone(), self.recordings_root.clone(), record.id.clone());
+    /// After a game is saved: cut highlight clips, then enforce the storage
+    /// cap (clips first, since they need the full recording).
+    fn spawn_post_processing(&self, record: &GameRecord, root: PathBuf) {
+        let config = self.settings.get();
+        let ffmpeg = self.ffmpeg.clone().filter(|_| config.auto_clips && record.video_file.is_some());
+        let (app, id) = (self.app.clone(), record.id.clone());
         tauri::async_runtime::spawn_blocking(move || {
-            match clips::generate_auto_clips(&ffmpeg, &root, &id) {
-                Ok(_) => {
-                    let _ = app.emit(EVT_CLIPS_READY, &id);
+            if let Some(ffmpeg) = ffmpeg {
+                match clips::generate_auto_clips(&ffmpeg, &root, &id) {
+                    Ok(_) => {
+                        let _ = app.emit(EVT_CLIPS_READY, &id);
+                    }
+                    Err(e) => log::warn!("auto clips for {id} failed: {e:#}"),
                 }
-                Err(e) => log::warn!("auto clips for {id} failed: {e:#}"),
+            }
+            match storage::enforce_cap(&root, config.storage.cap_bytes()) {
+                Ok(removed) if !removed.is_empty() => {
+                    let _ = app.emit(EVT_STORAGE_CHANGED, &removed);
+                }
+                Ok(_) => {}
+                Err(e) => log::warn!("storage cleanup failed: {e:#}"),
             }
         });
     }
@@ -309,7 +336,7 @@ impl Watcher {
         let record = match &self.state {
             State::InGame(g) => Some(&g.record),
             State::AwaitingStats(w) => Some(&w.record),
-            State::Idle => None,
+            State::Idle | State::Ignored => None,
         };
         Status {
             client_connected: self.lcu.is_some(),

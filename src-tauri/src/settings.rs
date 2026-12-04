@@ -1,0 +1,281 @@
+//! User settings, persisted as JSON in the app config directory.
+
+use std::path::{Path, PathBuf};
+use std::sync::RwLock;
+
+use anyhow::{Result, bail};
+use serde::{Deserialize, Serialize};
+
+use crate::obs_recorder::RecorderConfig;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct VideoSettings {
+    pub width: u32,
+    pub height: u32,
+    pub fps: u32,
+    pub bitrate_kbps: u32,
+}
+
+impl Default for VideoSettings {
+    fn default() -> Self {
+        Self { width: 1920, height: 1080, fps: 60, bitrate_kbps: 12_000 }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct AudioSettings {
+    pub record_mic: bool,
+    pub record_discord: bool,
+}
+
+impl Default for AudioSettings {
+    fn default() -> Self {
+        Self { record_mic: true, record_discord: true }
+    }
+}
+
+/// Which kinds of games get recorded.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ModeSettings {
+    pub ranked: bool,
+    pub normal: bool,
+    pub aram: bool,
+    pub arena: bool,
+    pub coop: bool,
+    pub practice: bool,
+    pub custom: bool,
+    /// Rotating modes (URF, One for All, ...) and anything unrecognised.
+    pub other: bool,
+}
+
+impl Default for ModeSettings {
+    fn default() -> Self {
+        Self {
+            ranked: true,
+            normal: true,
+            aram: true,
+            arena: true,
+            coop: true,
+            practice: true,
+            custom: true,
+            other: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Mode {
+    Ranked,
+    Normal,
+    Aram,
+    Arena,
+    Coop,
+    Practice,
+    Custom,
+    Other,
+}
+
+/// Classify a game from its queue id and game mode.
+pub fn mode_of(queue_id: Option<i64>, game_mode: Option<&str>) -> Mode {
+    match game_mode {
+        Some("PRACTICETOOL") => return Mode::Practice,
+        Some("ARAM") => return Mode::Aram,
+        Some("CHERRY") => return Mode::Arena,
+        _ => {}
+    }
+    match queue_id {
+        Some(420 | 440) => Mode::Ranked,
+        Some(400 | 430 | 480 | 490) => Mode::Normal,
+        Some(100 | 450 | 2400) => Mode::Aram,
+        Some(1700 | 1710) => Mode::Arena,
+        Some(830 | 840 | 850 | 870 | 880 | 890) => Mode::Coop,
+        Some(3140) => Mode::Practice,
+        None | Some(-1 | 0) => Mode::Custom,
+        Some(_) => Mode::Other,
+    }
+}
+
+impl ModeSettings {
+    pub fn records(&self, mode: Mode) -> bool {
+        match mode {
+            Mode::Ranked => self.ranked,
+            Mode::Normal => self.normal,
+            Mode::Aram => self.aram,
+            Mode::Arena => self.arena,
+            Mode::Coop => self.coop,
+            Mode::Practice => self.practice,
+            Mode::Custom => self.custom,
+            Mode::Other => self.other,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct StorageSettings {
+    /// Cap for full recordings in GB; 0 = unlimited. Clips don't count.
+    pub max_recordings_gb: f64,
+}
+
+impl Default for StorageSettings {
+    fn default() -> Self {
+        Self { max_recordings_gb: 100.0 }
+    }
+}
+
+impl StorageSettings {
+    pub fn cap_bytes(&self) -> Option<u64> {
+        (self.max_recordings_gb > 0.0).then(|| (self.max_recordings_gb * 1024f64.powi(3)) as u64)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Settings {
+    pub recordings_dir: PathBuf,
+    pub video: VideoSettings,
+    pub audio: AudioSettings,
+    pub modes: ModeSettings,
+    pub storage: StorageSettings,
+    pub auto_clips: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            recordings_dir: crate::session::default_recordings_root(),
+            video: VideoSettings::default(),
+            audio: AudioSettings::default(),
+            modes: ModeSettings::default(),
+            storage: StorageSettings::default(),
+            auto_clips: true,
+        }
+    }
+}
+
+impl Settings {
+    pub fn validate(&self) -> Result<()> {
+        let v = &self.video;
+        if !(640..=7680).contains(&v.width) || !(360..=4320).contains(&v.height) {
+            bail!("unsupported resolution {}x{}", v.width, v.height);
+        }
+        if !(10..=240).contains(&v.fps) {
+            bail!("unsupported frame rate {}", v.fps);
+        }
+        if !(1_000..=100_000).contains(&v.bitrate_kbps) {
+            bail!("bitrate must be between 1 and 100 Mbps");
+        }
+        if self.storage.max_recordings_gb < 0.0 || !self.storage.max_recordings_gb.is_finite() {
+            bail!("storage limit must be 0 (unlimited) or more");
+        }
+        if !self.recordings_dir.is_absolute() {
+            bail!("recordings folder must be an absolute path");
+        }
+        Ok(())
+    }
+
+    pub fn recorder_config(&self) -> RecorderConfig {
+        RecorderConfig {
+            width: self.video.width,
+            height: self.video.height,
+            fps: self.video.fps,
+            video_bitrate_kbps: self.video.bitrate_kbps,
+            audio_bitrate_kbps: 160,
+            record_mic: self.audio.record_mic,
+            record_discord: self.audio.record_discord,
+        }
+    }
+}
+
+pub struct SettingsStore {
+    path: PathBuf,
+    current: RwLock<Settings>,
+}
+
+impl SettingsStore {
+    /// Load from `path`, falling back to defaults if missing or unreadable.
+    pub fn load(path: PathBuf) -> Self {
+        let current = std::fs::read(&path)
+            .ok()
+            .and_then(|b| {
+                serde_json::from_slice::<Settings>(&b)
+                    .inspect_err(|e| log::warn!("ignoring invalid settings file: {e}"))
+                    .ok()
+            })
+            .filter(|s| s.validate().is_ok())
+            .unwrap_or_default();
+        Self { path, current: RwLock::new(current) }
+    }
+
+    pub fn get(&self) -> Settings {
+        self.current.read().unwrap().clone()
+    }
+
+    pub fn root(&self) -> PathBuf {
+        self.current.read().unwrap().recordings_dir.clone()
+    }
+
+    pub fn save(&self, settings: Settings) -> Result<()> {
+        settings.validate()?;
+        write_atomic(&self.path, &serde_json::to_vec_pretty(&settings)?)?;
+        *self.current.write().unwrap() = settings;
+        Ok(())
+    }
+}
+
+fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, bytes)?;
+    std::fs::rename(tmp, path)?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn classifies_modes() {
+        assert_eq!(mode_of(Some(420), Some("CLASSIC")), Mode::Ranked);
+        assert_eq!(mode_of(Some(490), Some("CLASSIC")), Mode::Normal);
+        assert_eq!(mode_of(Some(450), Some("ARAM")), Mode::Aram);
+        assert_eq!(mode_of(Some(3140), Some("PRACTICETOOL")), Mode::Practice);
+        assert_eq!(mode_of(Some(1700), Some("CHERRY")), Mode::Arena);
+        assert_eq!(mode_of(Some(0), Some("CLASSIC")), Mode::Custom);
+        assert_eq!(mode_of(Some(1900), Some("URF")), Mode::Other);
+    }
+
+    #[test]
+    fn partial_settings_file_fills_defaults() {
+        let s: Settings = serde_json::from_str(r#"{"video": {"fps": 30}, "autoClips": false}"#).unwrap();
+        assert_eq!(s.video.fps, 30);
+        assert_eq!(s.video.width, 1920);
+        assert!(!s.auto_clips);
+        assert!(s.modes.ranked);
+    }
+
+    #[test]
+    fn rejects_bad_values() {
+        let mut s = Settings::default();
+        s.video.fps = 0;
+        assert!(s.validate().is_err());
+        let mut s = Settings::default();
+        s.storage.max_recordings_gb = -1.0;
+        assert!(s.validate().is_err());
+    }
+
+    #[test]
+    fn zero_cap_means_unlimited() {
+        let s = StorageSettings { max_recordings_gb: 0.0 };
+        assert_eq!(s.cap_bytes(), None);
+        let s = StorageSettings { max_recordings_gb: 1.0 };
+        assert_eq!(s.cap_bytes(), Some(1 << 30));
+    }
+}

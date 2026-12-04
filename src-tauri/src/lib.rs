@@ -6,6 +6,8 @@ mod live;
 mod obs_recorder;
 mod recorder;
 mod session;
+mod settings;
+mod storage;
 mod watcher;
 
 use std::path::PathBuf;
@@ -19,7 +21,14 @@ use recorder::{Recorder, SharedRecorder};
 use session::{GameRecord, RECORD_FILE};
 use watcher::{SharedStatus, Status, Watcher};
 
-struct RecordingsRoot(PathBuf);
+/// Current recordings folder (follows the settings).
+struct RecordingsRoot(Arc<settings::SettingsStore>);
+
+impl RecordingsRoot {
+    fn path(&self) -> PathBuf {
+        self.0.root()
+    }
+}
 struct FfmpegState(Option<Arc<ffmpeg::Ffmpeg>>);
 
 impl FfmpegState {
@@ -44,6 +53,8 @@ struct GameSummary {
     highlight_count: usize,
     clip_count: usize,
     has_video: bool,
+    favorite: bool,
+    video_removed: bool,
 }
 
 impl GameSummary {
@@ -56,6 +67,8 @@ impl GameSummary {
             highlight_count: highlights::highlights(&r).len(),
             clip_count: r.clips.len(),
             has_video: video_path(&r, root).is_some(),
+            favorite: r.favorite,
+            video_removed: r.video_removed,
             id: r.id,
             started_at: r.started_at,
             ended_at: r.ended_at,
@@ -103,13 +116,13 @@ fn get_status(status: State<'_, SharedStatus>) -> Status {
 
 #[tauri::command]
 fn recordings_root(root: State<'_, RecordingsRoot>) -> String {
-    root.0.display().to_string()
+    root.path().display().to_string()
 }
 
 /// All saved games, newest first.
 #[tauri::command]
 fn list_games(root: State<'_, RecordingsRoot>) -> Vec<GameSummary> {
-    let Ok(entries) = std::fs::read_dir(&root.0) else {
+    let Ok(entries) = std::fs::read_dir(root.path()) else {
         return Vec::new();
     };
     let mut games: Vec<GameSummary> = entries
@@ -119,10 +132,10 @@ fn list_games(root: State<'_, RecordingsRoot>) -> Vec<GameSummary> {
             if !valid_id(&id) {
                 return None; // e.g. `_test`
             }
-            let r = load_record(&root.0, &id)
+            let r = load_record(&root.path(), &id)
                 .inspect_err(|e| log::warn!("skipping {id}: {e}"))
                 .ok()?;
-            Some(GameSummary::new(r, &root.0))
+            Some(GameSummary::new(r, &root.path()))
         })
         .collect();
     games.sort_by(|a, b| b.started_at.cmp(&a.started_at));
@@ -131,11 +144,11 @@ fn list_games(root: State<'_, RecordingsRoot>) -> Vec<GameSummary> {
 
 #[tauri::command]
 fn get_game(root: State<'_, RecordingsRoot>, id: String) -> Result<GameDetail, String> {
-    let record = load_record(&root.0, &id)?;
+    let record = load_record(&root.path(), &id)?;
     Ok(GameDetail {
         highlights: highlights::highlights(&record),
-        video_path: video_path(&record, &root.0).map(|p| p.display().to_string()),
-        clips_dir: clips::clips_dir(&root.0, &record.id).display().to_string(),
+        video_path: video_path(&record, &root.path()).map(|p| p.display().to_string()),
+        clips_dir: clips::clips_dir(&root.path(), &record.id).display().to_string(),
         record,
     })
 }
@@ -160,7 +173,7 @@ async fn generate_clips(
     if !valid_id(&id) {
         return Err("invalid game id".into());
     }
-    let (ffmpeg, root) = (ffmpeg.get()?, root.0.clone());
+    let (ffmpeg, root) = (ffmpeg.get()?, root.path());
     blocking(move || clips::generate_auto_clips(&ffmpeg, &root, &id)).await
 }
 
@@ -177,7 +190,7 @@ async fn export_clip(
     if !valid_id(&id) {
         return Err("invalid game id".into());
     }
-    let (ffmpeg, root) = (ffmpeg.get()?, root.0.clone());
+    let (ffmpeg, root) = (ffmpeg.get()?, root.path());
     blocking(move || clips::export_clip(&ffmpeg, &root, &id, start, end, audio, &label)).await
 }
 
@@ -186,8 +199,79 @@ async fn delete_clip(root: State<'_, RecordingsRoot>, id: String, file: String) 
     if !valid_id(&id) {
         return Err("invalid game id".into());
     }
-    let root = root.0.clone();
+    let root = root.path();
     blocking(move || clips::delete_clip(&root, &id, &file)).await
+}
+
+#[tauri::command]
+fn get_settings(root: State<'_, RecordingsRoot>) -> settings::Settings {
+    root.0.get()
+}
+
+/// Validate, persist and apply new settings. Returns the saved settings.
+#[tauri::command]
+async fn save_settings(
+    app: tauri::AppHandle,
+    root: State<'_, RecordingsRoot>,
+    recorder: State<'_, SharedRecorder>,
+    settings: settings::Settings,
+) -> Result<settings::Settings, String> {
+    let store = root.0.clone();
+    let recorder = recorder.inner().clone();
+    let saved = settings.clone();
+    blocking(move || {
+        settings.validate()?;
+        std::fs::create_dir_all(&settings.recordings_dir)?;
+        app.asset_protocol_scope()
+            .allow_directory(&settings.recordings_dir, true)?;
+        store.save(settings.clone())?;
+        recorder.lock().unwrap().set_config(settings.recorder_config());
+        // A lower cap may require cleanup right away.
+        let removed = storage::enforce_cap(&settings.recordings_dir, settings.storage.cap_bytes())?;
+        if !removed.is_empty() {
+            use tauri::Emitter;
+            let _ = app.emit(watcher::EVT_STORAGE_CHANGED, &removed);
+        }
+        Ok(())
+    })
+    .await?;
+    Ok(saved)
+}
+
+#[tauri::command]
+async fn storage_usage(root: State<'_, RecordingsRoot>) -> Result<storage::StorageUsage, String> {
+    let store = root.0.clone();
+    blocking(move || {
+        let s = store.get();
+        Ok(storage::usage(&s.recordings_dir, s.storage.cap_bytes()))
+    })
+    .await
+}
+
+#[tauri::command]
+async fn set_favorite(root: State<'_, RecordingsRoot>, id: String, favorite: bool) -> Result<(), String> {
+    if !valid_id(&id) {
+        return Err("invalid game id".into());
+    }
+    let root = root.path();
+    blocking(move || storage::set_favorite(&root, &id, favorite)).await
+}
+
+/// Delete only the full recording of a game (keeps clips and stats).
+#[tauri::command]
+async fn delete_recording(root: State<'_, RecordingsRoot>, id: String) -> Result<(), String> {
+    if !valid_id(&id) {
+        return Err("invalid game id".into());
+    }
+    let root = root.path();
+    blocking(move || storage::delete_recording(&root, &id)).await
+}
+
+/// Delete a game entirely, including its clips.
+#[tauri::command]
+async fn delete_game(root: State<'_, RecordingsRoot>, id: String) -> Result<(), String> {
+    let root = root.path();
+    blocking(move || storage::delete_game(&root, &id)).await
 }
 
 /// Resolve a clip file, refusing anything outside the game's clip folder.
@@ -202,7 +286,7 @@ fn clip_file(root: &std::path::Path, id: &str, file: &str) -> Result<PathBuf, St
 /// Open a clip in the default video player.
 #[tauri::command]
 fn open_clip(root: State<'_, RecordingsRoot>, id: String, file: String) -> Result<(), String> {
-    let path = clip_file(&root.0, &id, &file)?;
+    let path = clip_file(&root.path(), &id, &file)?;
     tauri_plugin_opener::open_path(path, None::<&str>).map_err(|e| e.to_string())
 }
 
@@ -213,9 +297,9 @@ fn reveal_clip(root: State<'_, RecordingsRoot>, id: String, file: String) -> Res
         if !valid_id(&id) {
             return Err("invalid game id".into());
         }
-        root.0.join(&id)
+        root.path().join(&id)
     } else {
-        clip_file(&root.0, &id, &file)?
+        clip_file(&root.path(), &id, &file)?
     };
     tauri_plugin_opener::reveal_item_in_dir(path).map_err(|e| e.to_string())
 }
@@ -228,7 +312,7 @@ async fn test_recording(
     root: State<'_, RecordingsRoot>,
 ) -> Result<String, String> {
     let recorder = recorder.inner().clone();
-    let dir = root.0.join("_test");
+    let dir = root.path().join("_test");
     tauri::async_runtime::spawn_blocking(move || {
         let mut rec = recorder.lock().unwrap();
         if rec.is_recording() {
@@ -265,16 +349,30 @@ pub fn run() {
                 .build(),
         )
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_dialog::init())
         .manage(SharedStatus::default())
         .setup(|app| {
-            let root = session::default_recordings_root();
+            let store = Arc::new(settings::SettingsStore::load(
+                app.path().app_config_dir()?.join("settings.json"),
+            ));
+            let config = store.get();
+            let root = config.recordings_dir.clone();
             std::fs::create_dir_all(&root)?;
-            app.manage(RecordingsRoot(root.clone()));
+            app.manage(RecordingsRoot(store.clone()));
             // Let the webview stream recorded videos (asset protocol supports range requests).
             app.asset_protocol_scope().allow_directory(&root, true)?;
 
+            // Apply the storage cap from the last session in the background.
+            let cap = config.storage.cap_bytes();
+            let cleanup_root = root.clone();
+            tauri::async_runtime::spawn_blocking(move || {
+                if let Err(e) = storage::enforce_cap(&cleanup_root, cap) {
+                    log::warn!("startup storage cleanup failed: {e:#}");
+                }
+            });
+
             let recorder: Box<dyn Recorder> =
-                match obs_recorder::ObsRecorder::new(obs_recorder::RecorderConfig::default()) {
+                match obs_recorder::ObsRecorder::new(config.recorder_config()) {
                     Ok(r) => Box::new(r),
                     Err(e) => {
                         log::error!("OBS unavailable, games will be tracked without video: {e:#}");
@@ -288,7 +386,7 @@ pub fn run() {
                 log::error!("ffmpeg.exe not found next to the executable; clips are disabled");
             }
             app.manage(FfmpegState(ffmpeg.clone()));
-            let watcher = Watcher::new(app.handle().clone(), recorder, ffmpeg, root)?;
+            let watcher = Watcher::new(app.handle().clone(), recorder, ffmpeg, store)?;
             tauri::async_runtime::spawn(watcher.run());
             Ok(())
         })
@@ -302,6 +400,12 @@ pub fn run() {
             delete_clip,
             open_clip,
             reveal_clip,
+            get_settings,
+            save_settings,
+            storage_usage,
+            set_favorite,
+            delete_recording,
+            delete_game,
             test_recording
         ])
         .run(tauri::generate_context!())

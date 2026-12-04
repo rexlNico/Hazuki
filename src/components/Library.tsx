@@ -2,14 +2,14 @@ import { useEffect, useMemo, useState } from "react";
 import {
   formatDuration,
   formatTime,
-  getStatus,
   listGames,
+  onClipsReady,
   onGameEvent,
   onGameSaved,
-  onStatus,
+  onStorageChanged,
   queueName,
   recordingsRoot,
-  testRecording,
+  setFavorite,
   type GameEvent,
   type GameSummary,
   type Status,
@@ -56,12 +56,11 @@ function startOfDay(daysAgo: number) {
   return d.getTime();
 }
 
-export default function Library({ onOpen }: { onOpen: (id: string) => void }) {
-  const [status, setStatus] = useState<Status | null>(null);
+export default function Library({ status, onOpen }: { status: Status | null; onOpen: (id: string) => void }) {
   const [feed, setFeed] = useState<GameEvent[]>([]);
   const [games, setGames] = useState<GameSummary[]>([]);
   const [root, setRoot] = useState("");
-  const [testState, setTestState] = useState<string | null>(null);
+  const [favoritesOnly, setFavoritesOnly] = useState(false);
 
   const [champion, setChampion] = useState("all");
   const [queue, setQueue] = useState("all");
@@ -69,12 +68,13 @@ export default function Library({ onOpen }: { onOpen: (id: string) => void }) {
   const [date, setDate] = useState<DateFilter>("all");
 
   useEffect(() => {
-    getStatus().then(setStatus);
-    listGames().then(setGames);
+    const refresh = () => listGames().then(setGames);
+    refresh();
     recordingsRoot().then(setRoot);
 
     const unlisten = [
-      onStatus(setStatus),
+      onStorageChanged(refresh),
+      onClipsReady(refresh),
       onGameEvent((e) => setFeed((f) => [e, ...f].slice(0, MAX_FEED))),
       onGameSaved(() => {
         setFeed([]);
@@ -84,13 +84,9 @@ export default function Library({ onOpen }: { onOpen: (id: string) => void }) {
     return () => unlisten.forEach((p) => p.then((fn) => fn()));
   }, []);
 
-  const runTest = async () => {
-    setTestState("Recording 5 seconds…");
-    try {
-      setTestState(`Saved: ${await testRecording()}`);
-    } catch (e) {
-      setTestState(`Failed: ${e}`);
-    }
+  const toggleFavorite = async (g: GameSummary) => {
+    await setFavorite(g.id, !g.favorite);
+    setGames((list) => list.map((x) => (x.id === g.id ? { ...x, favorite: !g.favorite } : x)));
   };
 
   const champions = useMemo(
@@ -104,6 +100,7 @@ export default function Library({ onOpen }: { onOpen: (id: string) => void }) {
 
   const filtered = games.filter(
     (g) =>
+      (!favoritesOnly || g.favorite) &&
       (champion === "all" || g.champion === champion) &&
       (queue === "all" || String(g.queueId) === queue) &&
       (result === "all" || g.result === result) &&
@@ -114,22 +111,6 @@ export default function Library({ onOpen }: { onOpen: (id: string) => void }) {
 
   return (
     <main className="app">
-      <header className="app-header">
-        <h1>Hazuki</h1>
-        <div className="pills">
-          <span className={`pill ${status?.clientConnected ? "ok" : "off"}`}>
-            {status?.clientConnected ? "Client connected" : "Client not found"}
-          </span>
-          {status?.phase && <span className="pill">{status.phase}</span>}
-          {status?.recording && <span className="pill rec">● REC</span>}
-          <button className="btn" onClick={runTest} disabled={status?.recording}>
-            Test recording
-          </button>
-        </div>
-      </header>
-
-      {testState && <p className="muted small">{testState}</p>}
-
       {inGame && (
         <section className="card">
           <h2>Current game</h2>
@@ -184,6 +165,10 @@ export default function Library({ onOpen }: { onOpen: (id: string) => void }) {
             <option value="week">Last 7 days</option>
             <option value="month">Last 30 days</option>
           </select>
+          <label className="toggle inline-toggle">
+            <input type="checkbox" checked={favoritesOnly} onChange={(e) => setFavoritesOnly(e.target.checked)} />
+            ★ Favourites
+          </label>
         </div>
 
         {filtered.length === 0 ? (
@@ -193,7 +178,14 @@ export default function Library({ onOpen }: { onOpen: (id: string) => void }) {
         ) : (
           <ul className="game-list">
             {filtered.map((g) => (
-              <li key={g.id}>
+              <li key={g.id} className="game-item">
+                <button
+                  className={`star ${g.favorite ? "on" : ""}`}
+                  title={g.favorite ? "Remove from favourites" : "Favourite (never auto-deleted)"}
+                  onClick={() => toggleFavorite(g)}
+                >
+                  {g.favorite ? "★" : "☆"}
+                </button>
                 <button className="game-row" onClick={() => onOpen(g.id)}>
                   <span className={`result-bar ${g.result === "Win" ? "win" : g.result === "Lose" ? "loss" : ""}`} />
                   <span className="game-main">
@@ -207,9 +199,15 @@ export default function Library({ onOpen }: { onOpen: (id: string) => void }) {
                   </span>
                   <span className="muted num">{formatDuration(g.startedAt, g.endedAt)}</span>
                   <span className="muted num">
-                    {g.highlightCount} highlight{g.highlightCount === 1 ? "" : "s"}
+                    {g.clipCount > 0
+                      ? `${g.clipCount} clip${g.clipCount === 1 ? "" : "s"}`
+                      : `${g.highlightCount} highlight${g.highlightCount === 1 ? "" : "s"}`}
                   </span>
-                  {!g.hasVideo && <span className="pill">no video</span>}
+                  {!g.hasVideo && (
+                    <span className="pill" title={g.videoRemoved ? "Full recording deleted; clips and stats kept" : undefined}>
+                      {g.videoRemoved ? "clips only" : "no video"}
+                    </span>
+                  )}
                 </button>
               </li>
             ))}

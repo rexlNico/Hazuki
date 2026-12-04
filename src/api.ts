@@ -32,6 +32,8 @@ export interface GameSummary {
   highlightCount: number;
   clipCount: number;
   hasVideo: boolean;
+  favorite: boolean;
+  videoRemoved: boolean;
 }
 
 export type MomentKind = "kill" | "multikill" | "death" | "assist" | "objective";
@@ -81,6 +83,8 @@ export interface GameRecord {
   liveSnapshot: Json | null;
   eogStats: Json | null;
   clips: Clip[];
+  favorite: boolean;
+  videoRemoved: boolean;
 }
 
 export interface GameDetail {
@@ -89,6 +93,41 @@ export interface GameDetail {
   videoPath: string | null;
   clipsDir: string;
 }
+
+export interface Settings {
+  recordingsDir: string;
+  video: { width: number; height: number; fps: number; bitrateKbps: number };
+  audio: { recordMic: boolean; recordDiscord: boolean };
+  modes: {
+    ranked: boolean;
+    normal: boolean;
+    aram: boolean;
+    arena: boolean;
+    coop: boolean;
+    practice: boolean;
+    custom: boolean;
+    other: boolean;
+  };
+  storage: { maxRecordingsGb: number };
+  autoClips: boolean;
+}
+
+export interface StorageUsage {
+  recordingsBytes: number;
+  clipsBytes: number;
+  recordingCount: number;
+  gameCount: number;
+  capBytes: number | null;
+  freeBytes: number | null;
+}
+
+export const getSettings = () => invoke<Settings>("get_settings");
+export const saveSettings = (settings: Settings) => invoke<Settings>("save_settings", { settings });
+export const storageUsage = () => invoke<StorageUsage>("storage_usage");
+export const setFavorite = (id: string, favorite: boolean) =>
+  invoke<void>("set_favorite", { id, favorite });
+export const deleteRecording = (id: string) => invoke<void>("delete_recording", { id });
+export const deleteGame = (id: string) => invoke<void>("delete_game", { id });
 
 export const getStatus = () => invoke<Status>("get_status");
 export const listGames = () => invoke<GameSummary[]>("list_games");
@@ -116,6 +155,8 @@ export const onGameEvent = (cb: (e: GameEvent) => void): Promise<UnlistenFn> =>
   listen<GameEvent>("hazuki://game-event", (e) => cb(e.payload));
 export const onClipsReady = (cb: (id: string) => void): Promise<UnlistenFn> =>
   listen<string>("hazuki://clips-ready", (e) => cb(e.payload));
+export const onStorageChanged = (cb: () => void): Promise<UnlistenFn> =>
+  listen("hazuki://storage-changed", () => cb());
 export const onGameSaved = (cb: (id: string) => void): Promise<UnlistenFn> =>
   listen<string>("hazuki://game-saved", (e) => cb(e.payload));
 
@@ -150,3 +191,14 @@ export const formatTime = (seconds: number) => {
 
 export const formatDuration = (from: string, to: string | null) =>
   to ? formatTime((Date.parse(to) - Date.parse(from)) / 1000) : "—";
+
+export const formatBytes = (bytes: number) => {
+  const units = ["B", "KB", "MB", "GB", "TB"];
+  let v = bytes;
+  let i = 0;
+  while (v >= 1024 && i < units.length - 1) {
+    v /= 1024;
+    i++;
+  }
+  return `${v.toFixed(v >= 100 || i === 0 ? 0 : 1)} ${units[i]}`;
+};
