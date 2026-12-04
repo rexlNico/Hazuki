@@ -57,6 +57,9 @@ pub struct GameRecord {
     /// Item purchases in order (reconstructed from inventory polling).
     #[serde(default)]
     pub build: Vec<BuildEntry>,
+    /// Files backed up to cloud storage.
+    #[serde(default)]
+    pub uploaded: Vec<crate::uploads::UploadedFile>,
 }
 
 impl GameRecord {
@@ -87,6 +90,7 @@ impl GameRecord {
             video_removed: false,
             bookmarks: Vec::new(),
             build: Vec::new(),
+            uploaded: Vec::new(),
         }
     }
 
@@ -182,6 +186,11 @@ impl GameRecord {
 }
 
 /// Default recordings root: `<Videos>/Hazuki`.
+/// Read `<root>/<id>/game.json`.
+pub fn load(root: &Path, id: &str) -> Result<GameRecord> {
+    Ok(serde_json::from_slice(&std::fs::read(root.join(id).join(RECORD_FILE))?)?)
+}
+
 pub fn default_recordings_root() -> PathBuf {
     dirs::video_dir()
         .or_else(dirs::home_dir)

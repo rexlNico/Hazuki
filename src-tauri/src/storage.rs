@@ -117,14 +117,18 @@ fn plan_cleanup(mut entries: Vec<(String, chrono::DateTime<chrono::Utc>, u64, bo
 }
 
 /// Delete the oldest non-favourite recordings until under the cap.
+/// Games for which `keep` returns true (e.g. uploads in progress) are skipped.
 /// Returns the ids whose recordings were removed.
-pub fn enforce_cap(root: &Path, cap_bytes: Option<u64>) -> Result<Vec<String>> {
+pub fn enforce_cap(root: &Path, cap_bytes: Option<u64>, keep: &dyn Fn(&str) -> bool) -> Result<Vec<String>> {
     let Some(cap) = cap_bytes else {
         return Ok(Vec::new());
     };
     let entries = load_entries(root)
         .into_iter()
-        .map(|e| (e.record.id, e.record.started_at, e.video_bytes, e.record.favorite))
+        .map(|e| {
+            let protected = e.record.favorite || keep(&e.record.id);
+            (e.record.id, e.record.started_at, e.video_bytes, protected)
+        })
         .collect();
     let doomed = plan_cleanup(entries, cap);
     for id in &doomed {
@@ -214,7 +218,7 @@ mod tests {
             std::fs::write(clips::clips_dir(&root, id).join("01-kill.mp4"), b"clip").unwrap();
         }
 
-        let removed = enforce_cap(&root, Some(1500)).unwrap();
+        let removed = enforce_cap(&root, Some(1500), &|_| false).unwrap();
         assert_eq!(removed, ["2026-12-01_10-00-00"]);
         let old = root.join("2026-12-01_10-00-00");
         assert!(!old.join("video.mp4").exists());

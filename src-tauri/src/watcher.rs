@@ -23,6 +23,7 @@ use crate::items::ItemTracker;
 use crate::session::GameRecord;
 use crate::settings::{self, SettingsStore};
 use crate::storage;
+use crate::uploads::Uploads;
 
 const TICK: Duration = Duration::from_secs(1);
 const DISCOVER_EVERY: Duration = Duration::from_secs(5);
@@ -362,14 +363,32 @@ impl Watcher {
         tauri::async_runtime::spawn_blocking(move || {
             // Highlight clips are only cut on request (button in the game view);
             // hotkey clips were explicitly asked for during the game.
-            let mut hotkey_clips = 0;
+            let mut new_clips = Vec::new();
             if let Some(ffmpeg) = &ffmpeg {
                 match clips::generate_hotkey_clips(ffmpeg, &root, &id, config.hotkey.seconds) {
-                    Ok(n) => hotkey_clips = n,
+                    Ok(files) => new_clips = files,
                     Err(e) => log::warn!("hotkey clips for {id} failed: {e:#}"),
                 }
-                if hotkey_clips > 0 {
+                if !new_clips.is_empty() {
                     let _ = app.emit(EVT_CLIPS_READY, &id);
+                }
+            }
+            let hotkey_clips = new_clips.len();
+
+            // Cloud backup (queued before cleanup, which then keeps these files).
+            let uploads = app.try_state::<Arc<Uploads>>().map(|u| u.inner().clone());
+            if let Some(uploads) = &uploads
+                && config.cloud.enabled()
+            {
+                if config.cloud.auto_upload_recordings
+                    && let Ok(record) = crate::session::load(&root, &id)
+                {
+                    uploads.enqueue_recording(&app, &record);
+                }
+                if config.cloud.auto_upload_clips {
+                    for file in &new_clips {
+                        uploads.enqueue_clip(&app, &id, file);
+                    }
                 }
             }
             let plural = |n: usize, word: &str| format!("{n} {word}{}", if n == 1 { "" } else { "s" });
@@ -378,7 +397,8 @@ impl Watcher {
                 body += &format!(" · {}", plural(hotkey_clips, "hotkey clip"));
             }
             desktop::notify(&app, &config, &title, &body);
-            match storage::enforce_cap(&root, config.storage.cap_bytes()) {
+            let keep = |game: &str| uploads.as_ref().is_some_and(|u| u.is_pending(game));
+            match storage::enforce_cap(&root, config.storage.cap_bytes(), &keep) {
                 Ok(removed) if !removed.is_empty() => {
                     let _ = app.emit(EVT_STORAGE_CHANGED, &removed);
                 }

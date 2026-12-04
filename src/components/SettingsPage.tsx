@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { UpdateSettings } from "./Updates";
+import CloudSettings from "./CloudSettings";
 import {
   formatBytes,
   getSettings,
@@ -332,6 +333,8 @@ export default function SettingsPage({ recording }: { recording: boolean }) {
           game stats are always kept.
         </p>
       </section>
+
+      <CloudSettings draft={draft} update={update} />
 
       <UpdateSettings recording={recording} />
     </main>

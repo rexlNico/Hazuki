@@ -1,4 +1,5 @@
 mod clips;
+mod cloud;
 mod desktop;
 mod ffmpeg;
 mod highlights;
@@ -10,6 +11,7 @@ mod recorder;
 mod session;
 mod settings;
 mod storage;
+mod uploads;
 mod watcher;
 
 use std::path::PathBuf;
@@ -57,6 +59,8 @@ struct GameSummary {
     has_video: bool,
     favorite: bool,
     video_removed: bool,
+    /// The full recording is backed up to the cloud.
+    in_cloud: bool,
 }
 
 impl GameSummary {
@@ -71,6 +75,7 @@ impl GameSummary {
             has_video: video_path(&r, root).is_some(),
             favorite: r.favorite,
             video_removed: r.video_removed,
+            in_cloud: r.video_file.as_ref().is_some_and(|v| r.uploaded.iter().any(|u| &u.path == v)),
             id: r.id,
             started_at: r.started_at,
             ended_at: r.ended_at,
@@ -168,6 +173,7 @@ async fn blocking<T: Send + 'static>(
 /// (Re)create automatic highlight clips for a game.
 #[tauri::command]
 async fn generate_clips(
+    app: tauri::AppHandle,
     root: State<'_, RecordingsRoot>,
     ffmpeg: State<'_, FfmpegState>,
     id: String,
@@ -175,12 +181,30 @@ async fn generate_clips(
     if !valid_id(&id) {
         return Err("invalid game id".into());
     }
-    let (ffmpeg, root) = (ffmpeg.get()?, root.path());
-    blocking(move || clips::generate_auto_clips(&ffmpeg, &root, &id)).await
+    let (ffmpeg, root_path) = (ffmpeg.get()?, root.path());
+    let game = id.clone();
+    let made = blocking(move || clips::generate_auto_clips(&ffmpeg, &root_path, &id)).await?;
+    auto_upload_clips(&app, &root, &game, made.iter().map(|c| c.file.as_str()));
+    Ok(made)
+}
+
+/// Queue new clips for upload if auto-upload is on.
+fn auto_upload_clips<'a>(app: &tauri::AppHandle, root: &RecordingsRoot, game: &str, files: impl Iterator<Item = &'a str>) {
+    let cloud = root.0.get().cloud;
+    if !(cloud.enabled() && cloud.auto_upload_clips) {
+        return;
+    }
+    if let Some(uploads) = app.try_state::<Arc<uploads::Uploads>>() {
+        for file in files {
+            uploads.enqueue_clip(app, game, file);
+        }
+    }
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)] // Tauri command arguments map 1:1 to the JS call
 async fn export_clip(
+    app: tauri::AppHandle,
     root: State<'_, RecordingsRoot>,
     ffmpeg: State<'_, FfmpegState>,
     id: String,
@@ -192,8 +216,66 @@ async fn export_clip(
     if !valid_id(&id) {
         return Err("invalid game id".into());
     }
-    let (ffmpeg, root) = (ffmpeg.get()?, root.path());
-    blocking(move || clips::export_clip(&ffmpeg, &root, &id, start, end, audio, &label)).await
+    let (ffmpeg, root_path) = (ffmpeg.get()?, root.path());
+    let game = id.clone();
+    let clip = blocking(move || clips::export_clip(&ffmpeg, &root_path, &id, start, end, audio, &label)).await?;
+    auto_upload_clips(&app, &root, &game, std::iter::once(clip.file.as_str()));
+    Ok(clip)
+}
+
+#[tauri::command]
+fn upload_recording(
+    app: tauri::AppHandle,
+    root: State<'_, RecordingsRoot>,
+    uploads: State<'_, Arc<uploads::Uploads>>,
+    id: String,
+) -> Result<(), String> {
+    if !root.0.get().cloud.enabled() {
+        return Err("Set up cloud storage in Settings first".into());
+    }
+    let record = load_record(&root.path(), &id)?;
+    uploads.enqueue_recording(&app, &record);
+    Ok(())
+}
+
+#[tauri::command]
+fn upload_clip(
+    app: tauri::AppHandle,
+    root: State<'_, RecordingsRoot>,
+    uploads: State<'_, Arc<uploads::Uploads>>,
+    id: String,
+    file: String,
+) -> Result<(), String> {
+    if !root.0.get().cloud.enabled() {
+        return Err("Set up cloud storage in Settings first".into());
+    }
+    clip_file(&root.path(), &id, &file)?;
+    uploads.enqueue_clip(&app, &id, &file);
+    Ok(())
+}
+
+#[tauri::command]
+fn upload_statuses(uploads: State<'_, Arc<uploads::Uploads>>) -> Vec<uploads::UploadStatus> {
+    uploads.statuses()
+}
+
+/// Store the app password / secret key in the Windows Credential Manager.
+/// An empty secret removes it.
+#[tauri::command]
+fn set_cloud_secret(provider: cloud::CloudProvider, secret: String) -> Result<(), String> {
+    cloud::set_secret(provider, &secret).map_err(|e| format!("{e:#}"))
+}
+
+#[tauri::command]
+fn has_cloud_secret(provider: cloud::CloudProvider) -> bool {
+    cloud::get_secret(provider).is_some()
+}
+
+/// Try the given (possibly unsaved) cloud settings with the stored secret.
+#[tauri::command]
+async fn test_cloud(cloud: cloud::CloudSettings) -> Result<String, String> {
+    let target = cloud::CloudTarget::from_settings(&cloud).map_err(|e| format!("{e:#}"))?;
+    target.test().await.map_err(|e| format!("{e:#}"))
 }
 
 #[tauri::command]
@@ -239,7 +321,10 @@ async fn save_settings(
         store.save(settings.clone())?;
         recorder.lock().unwrap().set_config(settings.recorder_config());
         // A lower cap may require cleanup right away.
-        let removed = storage::enforce_cap(&settings.recordings_dir, settings.storage.cap_bytes())?;
+        let keep = |game: &str| {
+            app.try_state::<Arc<uploads::Uploads>>().is_some_and(|u| u.is_pending(game))
+        };
+        let removed = storage::enforce_cap(&settings.recordings_dir, settings.storage.cap_bytes(), &keep)?;
         if !removed.is_empty() {
             use tauri::Emitter;
             let _ = app.emit(watcher::EVT_STORAGE_CHANGED, &removed);
@@ -367,7 +452,7 @@ pub fn run() {
             let cap = config.storage.cap_bytes();
             let cleanup_root = root.clone();
             tauri::async_runtime::spawn_blocking(move || {
-                if let Err(e) = storage::enforce_cap(&cleanup_root, cap) {
+                if let Err(e) = storage::enforce_cap(&cleanup_root, cap, &|_| false) {
                     log::warn!("startup storage cleanup failed: {e:#}");
                 }
             });
@@ -387,6 +472,8 @@ pub fn run() {
                 log::error!("ffmpeg.exe not found next to the executable; clips are disabled");
             }
             app.manage(FfmpegState(ffmpeg.clone()));
+            app.manage(uploads::Uploads::start(app.handle().clone(), store.clone()));
+
             let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
             app.manage(desktop::WatcherChannel(tx));
             let watcher = Watcher::new(app.handle().clone(), recorder, ffmpeg, store, rx)?;
@@ -427,7 +514,13 @@ pub fn run() {
             storage_usage,
             set_favorite,
             delete_recording,
-            delete_game
+            delete_game,
+            upload_recording,
+            upload_clip,
+            upload_statuses,
+            set_cloud_secret,
+            has_cloud_secret,
+            test_cloud
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

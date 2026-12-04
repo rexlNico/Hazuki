@@ -2,6 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ExternalLink, FolderOpen, Scissors, Trash2 } from "lucide-react";
 import { ChampionIcon, ClipKindIcon, ItemIcon, MomentIcon } from "./Icons";
 import BuildOrder from "./BuildOrder";
+import CloudButton from "./CloudButton";
+import { uploadOf, useCloudEnabled, useUploads } from "../uploads";
 import {
   clipSrc,
   deleteClip,
@@ -16,6 +18,8 @@ import {
   queueName,
   revealClip,
   setFavorite,
+  uploadClip,
+  uploadRecording,
   videoSrc,
   type AudioChoice,
   type Clip,
@@ -87,6 +91,9 @@ function GameTitle({ detail: { record: r } }: { detail: GameDetail }) {
 function GameActions(props: { detail: GameDetail; reload: () => void; onDeleted: () => void }) {
   const { record } = props.detail;
   const [error, setError] = useState<string | null>(null);
+  const cloudEnabled = useCloudEnabled();
+  const uploads = useUploads();
+  const video = record.videoFile;
 
   const run = async (fn: () => Promise<void>) => {
     setError(null);
@@ -126,6 +133,14 @@ function GameActions(props: { detail: GameDetail; reload: () => void; onDeleted:
       >
         {record.favorite ? "★ Favourite" : "☆ Favourite"}
       </button>
+      {cloudEnabled && video && (props.detail.videoPath || record.uploaded.some((u) => u.path === video)) && (
+        <CloudButton
+          label="Upload recording"
+          status={uploadOf(uploads, record.id, video)}
+          uploaded={record.uploaded.some((u) => u.path === video)}
+          onUpload={() => uploadRecording(record.id)}
+        />
+      )}
       <button className="btn ghost" onClick={() => revealClip(record.id)}>
         Open folder
       </button>
@@ -514,6 +529,8 @@ function ClipList(props: {
 }) {
   const { detail, playing, onPlay, reload } = props;
   const { record, highlights } = detail;
+  const cloudEnabled = useCloudEnabled();
+  const uploads = useUploads();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -576,6 +593,13 @@ function ClipList(props: {
                 </span>
               </button>
               <span className="clip-actions">
+                {cloudEnabled && (
+                  <CloudButton
+                    status={uploadOf(uploads, record.id, `clips/${c.file}`)}
+                    uploaded={record.uploaded.some((u) => u.path === `clips/${c.file}`)}
+                    onUpload={() => uploadClip(record.id, c.file)}
+                  />
+                )}
                 <button className="icon-btn" title="Open in video player" onClick={() => act(() => openClip(record.id, c.file))}>
                   <ExternalLink size={15} />
                 </button>

@@ -980,3 +980,80 @@ input[type="checkbox"] {
   font-size: 12px;
   margin-left: 0;
 }
+
+/* Cloud uploads */
+
+.cloud-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  min-width: 30px;
+  justify-content: center;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 13px;
+  white-space: nowrap;
+}
+
+button.cloud-btn {
+  cursor: pointer;
+}
+
+button.cloud-btn:hover {
+  background: var(--border);
+  color: var(--text);
+}
+
+.cloud-btn.busy {
+  color: var(--accent);
+}
+
+.cloud-btn.done {
+  color: var(--ok);
+}
+
+.cloud-btn.failed {
+  color: var(--loss);
+}
+
+.pills .cloud-btn {
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 0 10px;
+  height: 26px;
+}
+
+.spin {
+  animation: spin 1s linear infinite;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.ok-text {
+  color: var(--ok);
+}
+
+.input.secret {
+  flex: 1;
+  min-width: 180px;
+}
+
+.form .input {
+  min-width: 0;
+}
+
+.cloud-options {
+  margin-top: 12px;
+}
+
+.btn svg {
+  vertical-align: -2px;
+}

@@ -34,6 +34,7 @@ export interface GameSummary {
   hasVideo: boolean;
   favorite: boolean;
   videoRemoved: boolean;
+  inCloud: boolean;
 }
 
 export type MomentKind = "kill" | "multikill" | "death" | "assist" | "objective";
@@ -99,6 +100,7 @@ export interface GameRecord {
   eogStats: Json | null;
   clips: Clip[];
   build: BuildEntry[];
+  uploaded: UploadedFile[];
   favorite: boolean;
   videoRemoved: boolean;
 }
@@ -108,6 +110,42 @@ export interface GameDetail {
   highlights: Highlight[];
   videoPath: string | null;
   clipsDir: string;
+}
+
+export type CloudProvider = "none" | "nextcloud" | "s3";
+
+export interface CloudSettings {
+  provider: CloudProvider;
+  nextcloud: { url: string; username: string; folder: string };
+  s3: {
+    endpoint: string;
+    region: string;
+    bucket: string;
+    accessKeyId: string;
+    prefix: string;
+    pathStyle: boolean;
+  };
+  autoUploadClips: boolean;
+  autoUploadRecordings: boolean;
+  pauseWhilePlaying: boolean;
+}
+
+export type UploadState = "queued" | "uploading" | "paused" | "done" | "failed";
+
+export interface UploadStatus {
+  game: string;
+  /** Relative to the game folder: video.mp4, game.json, clips/<file>. */
+  path: string;
+  state: UploadState;
+  sent: number;
+  total: number;
+  error: string | null;
+}
+
+export interface UploadedFile {
+  path: string;
+  provider: CloudProvider;
+  uploadedAt: string;
 }
 
 export interface Settings {
@@ -128,6 +166,7 @@ export interface Settings {
   hotkey: { enabled: boolean; shortcut: string; seconds: number };
   notifications: boolean;
   launchAtStartup: boolean;
+  cloud: CloudSettings;
 }
 
 export interface StorageUsage {
@@ -146,6 +185,16 @@ export const setFavorite = (id: string, favorite: boolean) =>
   invoke<void>("set_favorite", { id, favorite });
 export const deleteRecording = (id: string) => invoke<void>("delete_recording", { id });
 export const deleteGame = (id: string) => invoke<void>("delete_game", { id });
+
+export const uploadRecording = (id: string) => invoke<void>("upload_recording", { id });
+export const uploadClip = (id: string, file: string) => invoke<void>("upload_clip", { id, file });
+export const uploadStatuses = () => invoke<UploadStatus[]>("upload_statuses");
+export const setCloudSecret = (provider: CloudProvider, secret: string) =>
+  invoke<void>("set_cloud_secret", { provider, secret });
+export const hasCloudSecret = (provider: CloudProvider) => invoke<boolean>("has_cloud_secret", { provider });
+export const testCloud = (cloud: CloudSettings) => invoke<string>("test_cloud", { cloud });
+export const onUpload = (cb: (s: UploadStatus) => void): Promise<UnlistenFn> =>
+  listen<UploadStatus>("hazuki://upload", (e) => cb(e.payload));
 
 export const getStatus = () => invoke<Status>("get_status");
 export const listGames = () => invoke<GameSummary[]>("list_games");

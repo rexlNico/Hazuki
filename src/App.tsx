@@ -3,6 +3,7 @@ import Library from "./components/Library";
 import GameView from "./components/GameView";
 import SettingsPage from "./components/SettingsPage";
 import { UpdateBanner } from "./components/Updates";
+import { isActive, percent, useUploads } from "./uploads";
 import { getStatus, onStatus, type Status } from "./api";
 import "./App.css";
 
@@ -11,6 +12,9 @@ type Page = { name: "library" } | { name: "game"; id: string } | { name: "settin
 export default function App() {
   const [page, setPage] = useState<Page>({ name: "library" });
   const [status, setStatus] = useState<Status | null>(null);
+  const uploads = useUploads();
+  const active = [...uploads.values()].filter(isActive);
+  const current = active.find((u) => u.state === "uploading");
 
   useEffect(() => {
     getStatus().then(setStatus);
@@ -43,6 +47,12 @@ export default function App() {
           </span>
           {status?.phase && status.phase !== "None" && <span className="pill">{status.phase}</span>}
           {status?.recording && <span className="pill rec">● REC</span>}
+          {active.length > 0 && (
+            <span className="pill" title={active.map((u) => `${u.game}/${u.path}: ${u.state}`).join(", ")}>
+              ↑ {active.length} upload{active.length === 1 ? "" : "s"}
+              {current ? ` · ${percent(current)}%` : active.every((u) => u.state === "paused") ? " · paused" : ""}
+            </span>
+          )}
         </div>
       </nav>
 

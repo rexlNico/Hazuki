@@ -205,6 +205,11 @@ export default function Library({ status, onOpen }: { status: Status | null; onO
                       ? `${g.clipCount} clip${g.clipCount === 1 ? "" : "s"}`
                       : `${g.highlightCount} highlight${g.highlightCount === 1 ? "" : "s"}`}
                   </span>
+                  {g.inCloud && (
+                    <span className="pill" title="Full recording backed up to the cloud">
+                      ☁ cloud
+                    </span>
+                  )}
                   {!g.hasVideo && (
                     <span className="pill" title={g.videoRemoved ? "Full recording deleted; clips and stats kept" : undefined}>
                       {g.videoRemoved ? "clips only" : "no video"}

@@ -160,6 +160,7 @@ pub struct Settings {
     pub hotkey: HotkeySettings,
     pub notifications: bool,
     pub launch_at_startup: bool,
+    pub cloud: crate::cloud::CloudSettings,
 }
 
 impl Default for Settings {
@@ -173,6 +174,7 @@ impl Default for Settings {
             hotkey: HotkeySettings::default(),
             notifications: true,
             launch_at_startup: false,
+            cloud: crate::cloud::CloudSettings::default(),
         }
     }
 }
@@ -198,6 +200,7 @@ impl Settings {
         if !(5..=300).contains(&self.hotkey.seconds) {
             bail!("hotkey clip length must be 5–300 seconds");
         }
+        self.cloud.validate()?;
         if !self.recordings_dir.is_absolute() {
             bail!("recordings folder must be an absolute path");
         }

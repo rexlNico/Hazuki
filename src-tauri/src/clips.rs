@@ -122,13 +122,14 @@ pub fn generate_auto_clips(ffmpeg: &Ffmpeg, root: &Path, id: &str) -> Result<Vec
 const HOTKEY_POST_ROLL: f64 = 2.0;
 
 /// Cut a clip for every clip-hotkey bookmark that doesn't have one yet.
-pub fn generate_hotkey_clips(ffmpeg: &Ffmpeg, root: &Path, id: &str, seconds: u32) -> Result<usize> {
+/// Returns the file names of the new clips.
+pub fn generate_hotkey_clips(ffmpeg: &Ffmpeg, root: &Path, id: &str, seconds: u32) -> Result<Vec<String>> {
     let record: GameRecord = {
         let _guard = RECORD_LOCK.lock().unwrap();
         serde_json::from_slice(&std::fs::read(root.join(id).join(RECORD_FILE))?)?
     };
     if record.bookmarks.is_empty() {
-        return Ok(0);
+        return Ok(Vec::new());
     }
     let video = source_video(root, &record)?;
     let dir = clips_dir(root, id);
@@ -154,12 +155,12 @@ pub fn generate_hotkey_clips(ffmpeg: &Ffmpeg, root: &Path, id: &str, seconds: u3
             created_at: Utc::now(),
         });
     }
-    let count = clips.len();
+    let files = clips.iter().map(|c| c.file.clone()).collect();
     update_record(root, id, move |r| {
         r.clips.extend(clips);
         Ok(())
     })?;
-    Ok(count)
+    Ok(files)
 }
 
 /// Re-encode a user-chosen range into a shareable clip.
