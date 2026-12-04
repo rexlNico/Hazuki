@@ -107,7 +107,15 @@ impl ObsRecorder {
             .fps_num(config.fps)
             .fps_den(1)
             .build();
+        // OBS plugins write runtime config (e.g. win-capture compatibility data);
+        // keep it out of the working directory.
+        let config_dir = dirs::data_local_dir()
+            .unwrap_or_else(std::env::temp_dir)
+            .join("Hazuki")
+            .join("obs");
+        std::fs::create_dir_all(&config_dir)?;
         let mut context = StartupInfo::new()
+            .set_module_config_path(ObsPath::new(config_dir.to_string_lossy().as_ref()))
             .set_video_info(video)
             .start()
             .context("failed to start OBS")?;
