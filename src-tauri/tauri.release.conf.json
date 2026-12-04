@@ -4,7 +4,9 @@
     "resources": {
       "runtime/*": "./",
       "runtime/data/": "data/",
-      "runtime/obs-plugins/": "obs-plugins/"
+      "runtime/obs-plugins/": "obs-plugins/",
+      "../LICENSE": "LICENSE.txt",
+      "../THIRD_PARTY_NOTICES.md": "THIRD_PARTY_NOTICES.md"
     }
   }
 }

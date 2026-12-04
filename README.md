@@ -44,3 +44,9 @@ npm run release
 ```
 
 This produces `src-tauri/target/release/bundle/nsis/Hazuki_<version>_x64-setup.exe`, plus a `.sig` file, signed with `%USERPROFILE%\.tauri\hazuki.key`. The installer installs per user (no admin needed) and bundles the OBS runtime and ffmpeg.
+
+## License
+
+Hazuki is licensed under the [GNU General Public License v3.0 or later](LICENSE). The installer bundles OBS Studio (GPL-2.0-or-later) and FFmpeg (GPL-3.0); see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
+Hazuki isn't endorsed by Riot Games and doesn't reflect the views or opinions of Riot Games or anyone officially involved in producing or managing Riot Games properties. Riot Games and all associated properties are trademarks or registered trademarks of Riot Games, Inc.
