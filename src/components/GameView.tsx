@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { ExternalLink, FolderOpen, Scissors, Trash2 } from "lucide-react";
+import { ChampionIcon, ClipKindIcon, ItemIcon, MomentIcon } from "./Icons";
 import {
   clipSrc,
   deleteClip,
@@ -69,6 +71,7 @@ export default function GameView({ id, onBack }: { id: string; onBack: () => voi
 function GameTitle({ detail: { record: r } }: { detail: GameDetail }) {
   return (
     <div className="game-title">
+      <ChampionIcon name={r.champion} size={40} />
       <h1>{r.champion ?? "Unknown champion"}</h1>
       <span className={`pill ${r.result === "Win" ? "win" : r.result === "Lose" ? "loss" : ""}`}>
         {r.result ?? "No result"}
@@ -335,7 +338,9 @@ function Timeline(props: {
             // Start a little before the moment so the lead-up is visible.
             onSeek(Math.max(0, m.videoTime - 5));
           }}
-        />
+        >
+          <MomentIcon icon={m.icon} size={11} />
+        </button>
       ))}
       <span className="playhead" style={{ left: pct(time) }} />
     </div>
@@ -471,9 +476,12 @@ function HighlightList(props: {
               <span className="time">{formatTime(h.moments[0].gameTime)}</span>
               <span className="highlight-label">{h.label}</span>
               <span className="kinds">
-                {[...new Set(h.moments.map((m) => m.kind))].map((k) => (
-                  <span key={k} className={`chip ${k}`}>
-                    {KIND_LABEL[k]}
+                {[...new Set(h.moments.map((m) => m.champion).filter(Boolean))].slice(0, 4).map((c) => (
+                  <ChampionIcon key={c} name={c} size={22} />
+                ))}
+                {[...new Map(h.moments.map((m) => [m.icon, m])).values()].map((m) => (
+                  <span key={m.icon} className={`chip ${m.kind}`} title={KIND_LABEL[m.kind]}>
+                    <MomentIcon icon={m.icon} />
                   </span>
                 ))}
               </span>
@@ -481,7 +489,7 @@ function HighlightList(props: {
             </button>
             {canSeek && (
               <button className="icon-btn" title="Edit as clip" onClick={() => onEdit(h)}>
-                ✂
+                <Scissors size={15} />
               </button>
             )}
           </li>
@@ -553,6 +561,7 @@ function ClipList(props: {
         <ul className="clip-list">
           {clips.map((c) => (
             <li key={c.file} className={playing?.file === c.file ? "active" : ""}>
+              <ClipKindIcon kind={c.kind} />
               <button className="clip-main" onClick={() => onPlay(c)} title="Play in Hazuki">
                 <span className="clip-label">{c.label}</span>
                 <span className="muted small">
@@ -561,13 +570,13 @@ function ClipList(props: {
               </button>
               <span className="clip-actions">
                 <button className="icon-btn" title="Open in video player" onClick={() => act(() => openClip(record.id, c.file))}>
-                  ↗
+                  <ExternalLink size={15} />
                 </button>
                 <button className="icon-btn" title="Show in folder" onClick={() => act(() => revealClip(record.id, c.file))}>
-                  📁
+                  <FolderOpen size={15} />
                 </button>
                 <button className="icon-btn danger" title="Delete clip" onClick={() => remove(c)}>
-                  ✕
+                  <Trash2 size={15} />
                 </button>
               </span>
             </li>
@@ -624,9 +633,11 @@ function StatsPanel({ detail: { record: r } }: { detail: GameDetail }) {
       {items.length > 0 && (
         <section className="card">
           <h2>Items</h2>
-          <ul className="tags">
+          <ul className="items">
             {items.map((i) => (
-              <li key={i.slot}>{i.displayName}</li>
+              <li key={i.slot}>
+                <ItemIcon id={i.itemID} name={i.displayName} />
+              </li>
             ))}
           </ul>
         </section>

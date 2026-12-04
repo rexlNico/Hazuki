@@ -261,7 +261,7 @@ select {
 .game-row {
   width: 100%;
   display: grid;
-  grid-template-columns: 4px 1fr auto 64px 100px auto;
+  grid-template-columns: 4px 40px 1fr auto 64px 100px auto;
   align-items: center;
   gap: 16px;
   padding: 10px 12px 10px 0;
@@ -354,7 +354,7 @@ select {
 
 .timeline {
   position: relative;
-  height: 28px;
+  height: 32px;
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: 6px;
@@ -371,19 +371,23 @@ select {
 .marker {
   position: absolute;
   top: 50%;
-  width: 10px;
-  height: 10px;
-  margin: -5px 0 0 -5px;
+  width: 20px;
+  height: 20px;
+  margin: -10px 0 0 -10px;
   padding: 0;
+  display: grid;
+  place-items: center;
   border-radius: 50%;
-  border: 2px solid var(--bg);
-  background: var(--muted);
+  border: 2px solid var(--surface);
+  color: #10121a;
   cursor: pointer;
   z-index: 1;
+  transition: transform 0.1s;
 }
 
 .marker:hover {
-  transform: scale(1.4);
+  transform: scale(1.25);
+  z-index: 3;
 }
 
 .marker.kill,
@@ -602,11 +606,13 @@ select {
 }
 
 .chip {
-  font-size: 11px;
-  padding: 0 6px;
-  border-radius: 4px;
+  width: 22px;
+  height: 22px;
+  display: grid;
+  place-items: center;
+  border-radius: 6px;
   color: var(--c);
-  background: color-mix(in srgb, var(--c) 15%, transparent);
+  background: color-mix(in srgb, var(--c) 18%, transparent);
 }
 
 .stats {
@@ -825,4 +831,68 @@ input[type="checkbox"] {
   font: inherit;
   font-size: 13px;
   white-space: pre-wrap;
+}
+
+/* Champion & item icons */
+
+.champ-icon {
+  display: inline-block;
+  flex: none;
+  border-radius: 8px;
+  object-fit: cover;
+  background: var(--surface-2);
+}
+
+.champ-icon.fallback {
+  display: inline-grid;
+  place-items: center;
+  color: var(--muted);
+  font-weight: 600;
+  text-transform: uppercase;
+}
+
+.kinds .champ-icon {
+  border-radius: 5px;
+}
+
+.game-title .champ-icon {
+  border-radius: 10px;
+}
+
+.live-game {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0;
+}
+
+.items {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.item-icon {
+  display: block;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+}
+
+.item-fallback {
+  display: inline-block;
+  font-size: 13px;
+  padding: 2px 8px;
+  border-radius: 6px;
+  background: var(--surface-2);
+}
+
+.clip-kind {
+  width: 26px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  color: var(--accent);
 }

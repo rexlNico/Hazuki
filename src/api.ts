@@ -43,6 +43,10 @@ export interface Moment {
   gameTime: number;
   videoTime: number;
   label: string;
+  /** kill | multikill | death | assist | dragon | baron | herald | voidgrub | atakhan | turret | inhibitor */
+  icon: string;
+  /** Other champion involved (victim or killer), when it was a player. */
+  champion: string | null;
 }
 
 export interface Highlight {

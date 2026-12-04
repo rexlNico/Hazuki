@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { ChampionIcon } from "./Icons";
 import {
   formatDuration,
   formatTime,
@@ -114,9 +115,9 @@ export default function Library({ status, onOpen }: { status: Status | null; onO
       {inGame && (
         <section className="card">
           <h2>Current game</h2>
-          <p>
-            {status?.champion ?? "Loading…"} · {queueName(status?.queueId ?? null)} ·{" "}
-            {status?.eventCount} events
+          <p className="live-game">
+            <ChampionIcon name={status?.champion} size={28} />
+            {status?.champion ?? "Loading…"} · {queueName(status?.queueId ?? null)} · {status?.eventCount} events
           </p>
           {feed.length > 0 && (
             <ul className="feed">
@@ -188,6 +189,7 @@ export default function Library({ status, onOpen }: { status: Status | null; onO
                 </button>
                 <button className="game-row" onClick={() => onOpen(g.id)}>
                   <span className={`result-bar ${g.result === "Win" ? "win" : g.result === "Lose" ? "loss" : ""}`} />
+                  <ChampionIcon name={g.champion} size={40} />
                   <span className="game-main">
                     <strong>{g.champion ?? "Unknown"}</strong>
                     <span className="muted">

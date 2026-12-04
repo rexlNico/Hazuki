@@ -46,6 +46,11 @@ pub struct Moment {
     /// Seconds into the video.
     pub video_time: f64,
     pub label: String,
+    /// Icon name for the UI: `kill`, `multikill`, `death`, `assist`, or the
+    /// objective (`dragon`, `baron`, `herald`, `voidgrub`, `atakhan`, `turret`, `inhibitor`).
+    pub icon: &'static str,
+    /// The other champion involved (victim of a kill/assist, killer of a death).
+    pub champion: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -102,6 +107,11 @@ impl Players {
             .is_some_and(|a| a.iter().any(|n| self.is_me(n.as_str())))
     }
 
+    /// Champion played by this player name, if it is a player.
+    fn champion(&self, name: Option<&str>) -> Option<String> {
+        self.champions.get(name?).cloned()
+    }
+
     /// Champion name for players; readable names for turrets, minions, monsters.
     fn display(&self, name: Option<&str>) -> String {
         let Some(name) = name else {
@@ -132,22 +142,23 @@ fn multikill_name(streak: i64) -> &'static str {
     }
 }
 
-fn objective_label(event: &GameEvent) -> Option<String> {
-    let label = match event.name.as_str() {
+/// Label and icon for objective events.
+fn objective_label(event: &GameEvent) -> Option<(String, &'static str)> {
+    let (label, icon) = match event.name.as_str() {
         "DragonKill" => match str_field(event, "DragonType") {
-            Some(t) => format!("{t} dragon"),
-            None => "Dragon".into(),
+            Some(t) => (format!("{t} dragon"), "dragon"),
+            None => ("Dragon".into(), "dragon"),
         },
-        "BaronKill" => "Baron Nashor".into(),
-        "HeraldKill" => "Rift Herald".into(),
-        "HordeKill" => "Voidgrub".into(),
-        "AtakhanKill" => "Atakhan".into(),
-        "TurretKilled" => "Turret".into(),
-        "InhibKilled" => "Inhibitor".into(),
+        "BaronKill" => ("Baron Nashor".into(), "baron"),
+        "HeraldKill" => ("Rift Herald".into(), "herald"),
+        "HordeKill" => ("Voidgrub".into(), "voidgrub"),
+        "AtakhanKill" => ("Atakhan".into(), "atakhan"),
+        "TurretKilled" => ("Turret".into(), "turret"),
+        "InhibKilled" => ("Inhibitor".into(), "inhibitor"),
         _ => return None,
     };
     let stolen = str_field(event, "Stolen") == Some("True");
-    Some(if stolen { format!("{label} (stolen!)") } else { label })
+    Some((if stolen { format!("{label} (stolen!)") } else { label }, icon))
 }
 
 /// The recording player's notable moments, in time order.
@@ -155,12 +166,14 @@ pub fn moments(record: &GameRecord) -> Vec<Moment> {
     let players = Players::from_record(record);
     let offset = record.game_time_offset.unwrap_or(0.0);
     let mut out = Vec::new();
-    let mut push = |kind, event: &GameEvent, label: String| {
+    let mut push = |kind, icon, event: &GameEvent, label: String, champion: Option<String>| {
         out.push(Moment {
             kind,
             game_time: event.time,
             video_time: (event.time + offset).max(0.0),
             label,
+            icon,
+            champion,
         })
     };
 
@@ -170,22 +183,26 @@ pub fn moments(record: &GameRecord) -> Vec<Moment> {
             "ChampionKill" => {
                 let victim = str_field(event, "VictimName");
                 if players.is_me(killer) {
-                    push(MomentKind::Kill, event, format!("Killed {}", players.display(victim)));
+                    let label = format!("Killed {}", players.display(victim));
+                    push(MomentKind::Kill, "kill", event, label, players.champion(victim));
                 } else if players.is_me(victim) {
-                    push(MomentKind::Death, event, format!("Killed by {}", players.display(killer)));
+                    let label = format!("Killed by {}", players.display(killer));
+                    push(MomentKind::Death, "death", event, label, players.champion(killer));
                 } else if players.assisted(event) {
-                    push(MomentKind::Assist, event, format!("Assist on {}", players.display(victim)));
+                    let label = format!("Assist on {}", players.display(victim));
+                    push(MomentKind::Assist, "assist", event, label, players.champion(victim));
                 }
             }
             "Multikill" if players.is_me(killer) => {
                 let streak = event.data["KillStreak"].as_i64().unwrap_or(2);
-                push(MomentKind::Multikill, event, multikill_name(streak).into());
+                push(MomentKind::Multikill, "multikill", event, multikill_name(streak).into(), None);
             }
             _ => {
-                if let Some(label) = objective_label(event)
-                    && (players.is_me(killer) || players.assisted(event)) {
-                        push(MomentKind::Objective, event, label);
-                    }
+                if let Some((label, icon)) = objective_label(event)
+                    && (players.is_me(killer) || players.assisted(event))
+                {
+                    push(MomentKind::Objective, icon, event, label, None);
+                }
             }
         }
     }
@@ -279,6 +296,10 @@ mod tests {
             (MomentKind::Objective, "Fire dragon"),
         ]);
         assert_eq!(m[0].video_time, 105.0);
+        let icons: Vec<_> = m.iter().map(|m| m.icon).collect();
+        assert_eq!(icons, ["kill", "death", "assist", "dragon"]);
+        assert_eq!(m[0].champion.as_deref(), Some("Zed"));
+        assert_eq!(m[1].champion, None); // killed by a turret
     }
 
     #[test]
