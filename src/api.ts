@@ -1,4 +1,4 @@
-import { invoke } from "@tauri-apps/api/core";
+import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 
 export interface Status {
@@ -26,13 +26,61 @@ export interface GameSummary {
   gameMode: string | null;
   champion: string | null;
   result: string | null;
-  eventCount: number;
+  kills: number | null;
+  deaths: number | null;
+  assists: number | null;
+  highlightCount: number;
+  hasVideo: boolean;
+}
+
+export type MomentKind = "kill" | "multikill" | "death" | "assist" | "objective";
+
+export interface Moment {
+  kind: MomentKind;
+  gameTime: number;
+  videoTime: number;
+  label: string;
+}
+
+export interface Highlight {
+  start: number;
+  end: number;
+  label: string;
+  moments: Moment[];
+}
+
+/** Raw LCU/Live Client JSON is loosely typed; read it defensively. */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export type Json = any;
+
+export interface GameRecord {
+  id: string;
+  startedAt: string;
+  endedAt: string | null;
+  queueId: number | null;
+  gameMode: string | null;
+  player: string | null;
+  champion: string | null;
+  result: string | null;
+  videoFile: string | null;
+  gameTimeOffset: number | null;
+  events: GameEvent[];
+  liveSnapshot: Json | null;
+  eogStats: Json | null;
+}
+
+export interface GameDetail {
+  record: GameRecord;
+  highlights: Highlight[];
+  videoPath: string | null;
 }
 
 export const getStatus = () => invoke<Status>("get_status");
 export const listGames = () => invoke<GameSummary[]>("list_games");
+export const getGame = (id: string) => invoke<GameDetail>("get_game", { id });
 export const recordingsRoot = () => invoke<string>("recordings_root");
 export const testRecording = () => invoke<string>("test_recording");
+export const videoSrc = (path: string) => convertFileSrc(path);
 
 export const onStatus = (cb: (s: Status) => void): Promise<UnlistenFn> =>
   listen<Status>("hazuki://status", (e) => cb(e.payload));
@@ -50,15 +98,25 @@ export const QUEUES: Record<number, string> = {
   450: "ARAM",
   490: "Quickplay",
   700: "Clash",
+  830: "Co-op vs AI",
+  840: "Co-op vs AI",
+  850: "Co-op vs AI",
   900: "ARURF",
   1700: "Arena",
   1900: "URF",
+  3140: "Practice Tool",
 };
 
 export const queueName = (id: number | null) =>
   id == null ? "Unknown" : (QUEUES[id] ?? `Queue ${id}`);
 
-export const formatGameTime = (seconds: number) => {
+export const formatTime = (seconds: number) => {
   const s = Math.max(0, Math.floor(seconds));
-  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const sec = String(s % 60).padStart(2, "0");
+  return h > 0 ? `${h}:${String(m).padStart(2, "0")}:${sec}` : `${m}:${sec}`;
 };
+
+export const formatDuration = (from: string, to: string | null) =>
+  to ? formatTime((Date.parse(to) - Date.parse(from)) / 1000) : "—";

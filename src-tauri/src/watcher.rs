@@ -252,7 +252,7 @@ impl Watcher {
         if stats.is_none() {
             log::warn!("saving game without end-of-game stats");
         }
-        wait.record.eog_stats = stats;
+        wait.record.set_eog_stats(stats);
         wait.record.resolve_result();
         match wait.record.save(&self.recordings_root) {
             Ok(path) => {

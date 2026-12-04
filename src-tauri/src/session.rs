@@ -12,6 +12,9 @@ use crate::live::GameEvent;
 
 pub const RECORD_FILE: &str = "game.json";
 
+/// Chat-server credentials in the end-of-game block; never persisted.
+const SENSITIVE_EOG_KEYS: &[&str] = &["mucJwtDto", "multiUserChatPassword", "multiUserChatId"];
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GameRecord {
@@ -92,6 +95,26 @@ impl GameRecord {
         self.live_snapshot = Some(snapshot);
     }
 
+    /// The recording player's `scores` (kills/deaths/assists/creepScore) from the snapshot.
+    pub fn my_scores(&self) -> Option<&Value> {
+        let me = self.player.as_deref()?;
+        self.live_snapshot.as_ref()?["allPlayers"]
+            .as_array()?
+            .iter()
+            .find(|p| p["riotId"].as_str() == Some(me) || p["summonerName"].as_str() == Some(me))
+            .map(|p| &p["scores"])
+    }
+
+    /// Store end-of-game stats, minus the chat credentials the client includes.
+    pub fn set_eog_stats(&mut self, mut stats: Option<Value>) {
+        if let Some(Value::Object(map)) = &mut stats {
+            for key in SENSITIVE_EOG_KEYS {
+                map.remove(*key);
+            }
+        }
+        self.eog_stats = stats;
+    }
+
     /// Determine win/loss from the `GameEnd` event or the end-of-game stats.
     pub fn resolve_result(&mut self) {
         if self.result.is_some() {
@@ -160,6 +183,15 @@ mod tests {
         }));
         assert_eq!(rec.player.as_deref(), Some("Me#EUW"));
         assert_eq!(rec.champion.as_deref(), Some("Ahri"));
+    }
+
+    #[test]
+    fn strips_chat_credentials() {
+        let mut rec = GameRecord::new(&json!({}));
+        rec.set_eog_stats(Some(json!({"gameLength": 190, "mucJwtDto": {"jwt": "x"}, "multiUserChatPassword": "p"})));
+        let eog = rec.eog_stats.unwrap();
+        assert_eq!(eog["gameLength"], 190);
+        assert!(eog.get("mucJwtDto").is_none() && eog.get("multiUserChatPassword").is_none());
     }
 
     #[test]

@@ -1,3 +1,4 @@
+mod highlights;
 mod lcu;
 mod live;
 mod obs_recorder;
@@ -28,7 +29,58 @@ struct GameSummary {
     game_mode: Option<String>,
     champion: Option<String>,
     result: Option<String>,
-    event_count: usize,
+    kills: Option<i64>,
+    deaths: Option<i64>,
+    assists: Option<i64>,
+    highlight_count: usize,
+    has_video: bool,
+}
+
+impl GameSummary {
+    fn new(r: GameRecord, root: &std::path::Path) -> Self {
+        let score = |key: &str| r.my_scores().and_then(|s| s[key].as_i64());
+        Self {
+            kills: score("kills"),
+            deaths: score("deaths"),
+            assists: score("assists"),
+            highlight_count: highlights::highlights(&r).len(),
+            has_video: video_path(&r, root).is_some(),
+            id: r.id,
+            started_at: r.started_at,
+            ended_at: r.ended_at,
+            queue_id: r.queue_id,
+            game_mode: r.game_mode,
+            champion: r.champion,
+            result: r.result,
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct GameDetail {
+    record: GameRecord,
+    highlights: Vec<highlights::Highlight>,
+    /// Absolute path, for the webview's asset protocol.
+    video_path: Option<String>,
+}
+
+fn video_path(r: &GameRecord, root: &std::path::Path) -> Option<PathBuf> {
+    let path = r.dir(root).join(r.video_file.as_deref()?);
+    path.is_file().then_some(path)
+}
+
+/// Game ids are folder names we generated; reject anything else (e.g. `..`).
+fn valid_id(id: &str) -> bool {
+    !id.is_empty() && id.chars().all(|c| c.is_ascii_digit() || c == '-' || c == '_')
+}
+
+fn load_record(root: &std::path::Path, id: &str) -> Result<GameRecord, String> {
+    if !valid_id(id) {
+        return Err(format!("invalid game id '{id}'"));
+    }
+    let bytes = std::fs::read(root.join(id).join(RECORD_FILE)).map_err(|e| e.to_string())?;
+    serde_json::from_slice(&bytes).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -50,24 +102,28 @@ fn list_games(root: State<'_, RecordingsRoot>) -> Vec<GameSummary> {
     let mut games: Vec<GameSummary> = entries
         .flatten()
         .filter_map(|entry| {
-            let bytes = std::fs::read(entry.path().join(RECORD_FILE)).ok()?;
-            let r: GameRecord = serde_json::from_slice(&bytes)
-                .inspect_err(|e| log::warn!("skipping {}: {e}", entry.path().display()))
+            let id = entry.file_name().to_string_lossy().into_owned();
+            if !valid_id(&id) {
+                return None; // e.g. `_test`
+            }
+            let r = load_record(&root.0, &id)
+                .inspect_err(|e| log::warn!("skipping {id}: {e}"))
                 .ok()?;
-            Some(GameSummary {
-                event_count: r.events.len(),
-                id: r.id,
-                started_at: r.started_at,
-                ended_at: r.ended_at,
-                queue_id: r.queue_id,
-                game_mode: r.game_mode,
-                champion: r.champion,
-                result: r.result,
-            })
+            Some(GameSummary::new(r, &root.0))
         })
         .collect();
     games.sort_by(|a, b| b.started_at.cmp(&a.started_at));
     games
+}
+
+#[tauri::command]
+fn get_game(root: State<'_, RecordingsRoot>, id: String) -> Result<GameDetail, String> {
+    let record = load_record(&root.0, &id)?;
+    Ok(GameDetail {
+        highlights: highlights::highlights(&record),
+        video_path: video_path(&record, &root.0).map(|p| p.display().to_string()),
+        record,
+    })
 }
 
 /// Record 5 seconds into `<recordings>/_test` to verify capture and encoding work.
@@ -120,6 +176,8 @@ pub fn run() {
             let root = session::default_recordings_root();
             std::fs::create_dir_all(&root)?;
             app.manage(RecordingsRoot(root.clone()));
+            // Let the webview stream recorded videos (asset protocol supports range requests).
+            app.asset_protocol_scope().allow_directory(&root, true)?;
 
             let recorder: Box<dyn Recorder> =
                 match obs_recorder::ObsRecorder::new(obs_recorder::RecorderConfig::default()) {
@@ -139,6 +197,7 @@ pub fn run() {
             get_status,
             recordings_root,
             list_games,
+            get_game,
             test_recording
         ])
         .run(tauri::generate_context!())
