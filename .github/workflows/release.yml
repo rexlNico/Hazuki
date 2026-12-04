@@ -1,16 +1,24 @@
 name: Release
 
-# Push a tag like `v0.2.0` (matching package.json) to build the signed
-# installer and a draft GitHub release with the updater manifest
-# (latest.json). Publish the draft to roll the update out to everyone.
+# Every push to main whose package.json version has no release yet builds the
+# signed installer and creates a draft release `v<version>` (tag included)
+# with the updater manifest (latest.json). Publish the draft to roll it out.
+#
+# Releasing from main (not from tags) matters for speed: GitHub caches are
+# scoped per branch/tag, so tag builds could never reuse a previous build's
+# compiled dependencies or OBS/ffmpeg downloads.
 
 on:
   push:
-    tags: ["v*"]
+    branches: [main]
   workflow_dispatch:
 
 permissions:
   contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
 
 jobs:
   release:
@@ -18,28 +26,56 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Check whether this version is already released
+        id: version
+        shell: bash
+        run: |
+          version=$(node -p "require('./package.json').version")
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          if git ls-remote --exit-code --tags origin "refs/tags/v$version" > /dev/null; then
+            echo "v$version already exists; nothing to release."
+            echo "release=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "release=true" >> "$GITHUB_OUTPUT"
+          fi
+
       - uses: actions/setup-node@v4
+        if: steps.version.outputs.release == 'true'
         with:
           node-version: 22
           cache: npm
 
       - uses: dtolnay/rust-toolchain@stable
+        if: steps.version.outputs.release == 'true'
 
+      # Compiled dependencies. The key changes with Cargo.lock, but the
+      # previous build is restored as a fallback, so only changed crates and
+      # Hazuki itself are recompiled.
       - uses: Swatinem/rust-cache@v2
+        if: steps.version.outputs.release == 'true'
         with:
           workspaces: src-tauri
+          shared-key: release
+          cache-on-failure: true
 
-      # OBS runtime (~100 MB) and ffmpeg (~120 MB) downloads made by build.rs.
+      # OBS runtime (~100 MB) and ffmpeg (~120 MB) downloaded by build.rs.
+      # Both are pinned and verified, so any older cache entry is reusable.
       - uses: actions/cache@v4
+        if: steps.version.outputs.release == 'true'
         with:
           path: |
             src-tauri/obs-build
             src-tauri/ffmpeg-build
-          key: runtime-${{ hashFiles('src-tauri/Cargo.lock', 'src-tauri/build.rs') }}
+          key: runtime-${{ hashFiles('src-tauri/build.rs') }}-${{ hashFiles('src-tauri/Cargo.lock') }}
+          restore-keys: |
+            runtime-${{ hashFiles('src-tauri/build.rs') }}-
+            runtime-
 
       - run: npm ci
+        if: steps.version.outputs.release == 'true'
 
       - uses: tauri-apps/tauri-action@v0
+        if: steps.version.outputs.release == 'true'
         env:
           # Also lifts the GitHub API rate limit for cargo-obs-build.
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -47,8 +83,9 @@ jobs:
           # The key has no password (GitHub secrets can't be empty).
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
         with:
-          tagName: ${{ github.ref_name }}
-          releaseName: Hazuki ${{ github.ref_name }}
+          tagName: v__VERSION__
+          releaseName: Hazuki v__VERSION__
+          releaseCommitish: ${{ github.sha }}
           releaseBody: "See the commits since the previous release."
           releaseDraft: true
           args: --config src-tauri/tauri.release.conf.json

@@ -51,8 +51,11 @@ rust-s3 = { version = "0.39", default-features = false, features = ["tokio-rustl
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration
 [profile.release]
-codegen-units = 1
-lto = true
+# Thin LTO + parallel codegen: final link ~10x faster than fat LTO with
+# codegen-units = 1, for a slightly larger binary. Runtime cost is negligible
+# (encoding happens in OBS/ffmpeg, not in Hazuki's own code).
+codegen-units = 16
+lto = "thin"
 opt-level = 3
 panic = "abort"
 strip = true

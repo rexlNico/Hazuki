@@ -31,9 +31,11 @@ Installed copies check `https://github.com/rexlNico/Hazuki/releases/latest/downl
 ### Publishing a version
 
 1. Bump `version` in `package.json` and `src-tauri/Cargo.toml`. `tauri.conf.json` reads it from `package.json`.
-2. Commit, then tag and push: `git tag v0.2.0 && git push origin v0.2.0`.
-3. The **Release** workflow builds the installer and creates a **draft** release.
+2. Commit and push to `main`.
+3. The **Release** workflow sees a version that has no release yet. It builds the installer and creates a **draft** release `v<version>`, including the tag. Pushes that don't change the version don't start a build.
 4. Test the installer from the draft, then click **Publish**. Running copies offer the update from then on.
+
+Builds run on `main` so they reuse cached Rust dependencies and the OBS and ffmpeg downloads. A build where only Hazuki's code changed takes a few minutes instead of over ten.
 
 ### Building locally
 
