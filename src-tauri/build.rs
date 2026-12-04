@@ -19,6 +19,12 @@ fn main() {
 
     install_ffmpeg(&target_dir).expect("failed to install ffmpeg");
 
+    // Release builds bundle the runtime: copy it to ./runtime, which
+    // tauri.release.conf.json maps next to hazuki.exe in the installer.
+    if std::env::var("PROFILE").as_deref() == Ok("release") {
+        stage_runtime(&target_dir).expect("failed to stage runtime for bundling");
+    }
+
     tauri_build::build()
 }
 
@@ -75,6 +81,63 @@ fn install_ffmpeg(target_dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
         .unwrap_or(false);
     if !up_to_date {
         fs::copy(&cached_exe, &dest)?;
+    }
+    Ok(())
+}
+
+/// Is this file in `target/<profile>/` part of the OBS/ffmpeg runtime?
+fn is_runtime_file(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    if lower.ends_with(".pdb") || lower.starts_with("hazuki") {
+        return false;
+    }
+    lower.ends_with(".dll") || lower == "ffmpeg.exe" || (lower.starts_with("obs-") && lower.ends_with(".exe"))
+}
+
+const RUNTIME_DIRS: &[&str] = &["data", "obs-plugins"];
+
+fn copy_if_changed(from: &Path, to: &Path) -> std::io::Result<()> {
+    let same = match (fs::metadata(from), fs::metadata(to)) {
+        (Ok(a), Ok(b)) => a.len() == b.len() && a.modified().ok() <= b.modified().ok(),
+        _ => false,
+    };
+    if !same {
+        if let Some(dir) = to.parent() {
+            fs::create_dir_all(dir)?;
+        }
+        fs::copy(from, to)?;
+    }
+    Ok(())
+}
+
+fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
+    for entry in fs::read_dir(from)? {
+        let entry = entry?;
+        let dest = to.join(entry.file_name());
+        if entry.file_type()?.is_dir() {
+            copy_tree(&entry.path(), &dest)?;
+        } else if !entry.file_name().to_string_lossy().ends_with(".pdb") {
+            copy_if_changed(&entry.path(), &dest)?;
+        }
+    }
+    Ok(())
+}
+
+fn stage_runtime(target_dir: &Path) -> std::io::Result<()> {
+    let runtime = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap()).join("runtime");
+    fs::create_dir_all(&runtime)?;
+    for entry in fs::read_dir(target_dir)? {
+        let entry = entry?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if entry.file_type()?.is_file() && is_runtime_file(&name) {
+            copy_if_changed(&entry.path(), &runtime.join(&name))?;
+        }
+    }
+    for dir in RUNTIME_DIRS {
+        let src = target_dir.join(dir);
+        if src.is_dir() {
+            copy_tree(&src, &runtime.join(dir))?;
+        }
     }
     Ok(())
 }

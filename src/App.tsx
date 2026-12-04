@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import Library from "./components/Library";
 import GameView from "./components/GameView";
 import SettingsPage from "./components/SettingsPage";
+import { UpdateBanner } from "./components/Updates";
 import { getStatus, onStatus, testRecording, type Status } from "./api";
 import "./App.css";
 
@@ -57,6 +58,8 @@ export default function App() {
         </div>
       </nav>
 
+      <UpdateBanner recording={!!status?.recording} />
+
       {testState && (
         <p className="muted small banner" onClick={() => setTestState(null)} title="Dismiss">
           {testState}
@@ -69,7 +72,7 @@ export default function App() {
       {page.name === "game" && (
         <GameView id={page.id} onBack={() => setPage({ name: "library" })} />
       )}
-      {page.name === "settings" && <SettingsPage />}
+      {page.name === "settings" && <SettingsPage recording={!!status?.recording} />}
     </div>
   );
 }

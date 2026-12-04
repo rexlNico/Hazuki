@@ -811,3 +811,24 @@ input[type="checkbox"] {
   border-color: var(--accent);
   color: var(--accent);
 }
+
+.update-banner {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 8px 24px;
+  font-size: 14px;
+  background: color-mix(in srgb, var(--accent) 12%, var(--bg));
+  border-bottom: 1px solid var(--border);
+}
+
+.release-notes {
+  margin: 12px 0 0;
+  padding: 10px;
+  border-radius: 6px;
+  background: var(--surface-2);
+  font: inherit;
+  font-size: 13px;
+  white-space: pre-wrap;
+}

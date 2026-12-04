@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Hazuki",
-  "version": "0.1.0",
+  "version": "../package.json",
   "identifier": "dev.hazuki.app",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -30,13 +30,36 @@
   },
   "bundle": {
     "active": true,
-    "targets": "all",
+    "targets": [
+      "nsis"
+    ],
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
       "icons/128x128@2x.png",
       "icons/icon.icns",
       "icons/icon.ico"
-    ]
+    ],
+    "createUpdaterArtifacts": true,
+    "publisher": "Hazuki",
+    "shortDescription": "Automatic League of Legends game recorder",
+    "category": "Video",
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser",
+        "displayLanguageSelector": false
+      }
+    }
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDA4RjlEOTNGQTNCQ0I5RTYKUldUbXVieWpQOW41Q0xySDN5UUxva3RqTnlKbzdJdDd6WlNYaFVHYk5jSG1UYm02WDR4RmlzbXkK",
+      "endpoints": [
+        "https://github.com/rexlNico/hazuki/releases/latest/download/latest.json"
+      ],
+      "windows": {
+        "installMode": "passive"
+      }
+    }
   }
 }

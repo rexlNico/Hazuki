@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
+import { UpdateSettings } from "./Updates";
 import {
   formatBytes,
   getSettings,
@@ -29,7 +30,7 @@ const MODES: [keyof Settings["modes"], string][] = [
   ["other", "Rotating & other modes"],
 ];
 
-export default function SettingsPage() {
+export default function SettingsPage({ recording }: { recording: boolean }) {
   const [saved, setSaved] = useState<Settings | null>(null);
   const [draft, setDraft] = useState<Settings | null>(null);
   const [usage, setUsage] = useState<StorageUsage | null>(null);
@@ -344,6 +345,8 @@ export default function SettingsPage() {
           game stats are always kept.
         </p>
       </section>
+
+      <UpdateSettings recording={recording} />
     </main>
   );
 }
