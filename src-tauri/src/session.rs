@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::clips::Clip;
+use crate::items::BuildEntry;
 use crate::live::GameEvent;
 
 pub const RECORD_FILE: &str = "game.json";
@@ -53,6 +54,9 @@ pub struct GameRecord {
     /// Clip hotkey presses, in video seconds.
     #[serde(default)]
     pub bookmarks: Vec<f64>,
+    /// Item purchases in order (reconstructed from inventory polling).
+    #[serde(default)]
+    pub build: Vec<BuildEntry>,
 }
 
 impl GameRecord {
@@ -82,6 +86,7 @@ impl GameRecord {
             favorite: false,
             video_removed: false,
             bookmarks: Vec::new(),
+            build: Vec::new(),
         }
     }
 
@@ -110,6 +115,15 @@ impl GameRecord {
         }
         self.player = me.or(self.player.take());
         self.live_snapshot = Some(snapshot);
+    }
+
+    /// The recording player's entry in a snapshot's `allPlayers`.
+    pub fn my_player<'a>(&self, snapshot: &'a Value) -> Option<&'a Value> {
+        let me = self.player.as_deref()?;
+        snapshot["allPlayers"]
+            .as_array()?
+            .iter()
+            .find(|p| p["riotId"].as_str() == Some(me) || p["summonerName"].as_str() == Some(me))
     }
 
     /// The recording player's `scores` (kills/deaths/assists/creepScore) from the snapshot.

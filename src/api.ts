@@ -72,6 +72,17 @@ export interface Clip {
   createdAt: string;
 }
 
+export interface BuildEntry {
+  itemId: number;
+  name: string;
+  /** In-game clock when bought. */
+  gameTime: number;
+  /** Consumables and trinkets. */
+  minor: boolean;
+  count: number;
+  soldAt: number | null;
+}
+
 export interface GameRecord {
   id: string;
   startedAt: string;
@@ -87,6 +98,7 @@ export interface GameRecord {
   liveSnapshot: Json | null;
   eogStats: Json | null;
   clips: Clip[];
+  build: BuildEntry[];
   favorite: boolean;
   videoRemoved: boolean;
 }

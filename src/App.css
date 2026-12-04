@@ -896,3 +896,87 @@ input[type="checkbox"] {
   place-items: center;
   color: var(--accent);
 }
+
+/* Build order */
+
+.build {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.trip {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 4px;
+  background: transparent;
+  border: 0;
+  border-top: 1px solid var(--border);
+  text-align: left;
+  cursor: pointer;
+}
+
+.trip:hover:not(:disabled) {
+  background: var(--surface-2);
+}
+
+.trip:disabled {
+  cursor: default;
+}
+
+.trip .time {
+  min-width: 44px;
+  font-size: 13px;
+}
+
+.trip-items {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.build-item {
+  position: relative;
+  display: inline-flex;
+}
+
+/* Sold items stay visible but faded and struck through. */
+.build-item.sold {
+  opacity: 0.4;
+}
+
+.build-item.sold::after {
+  content: "";
+  position: absolute;
+  inset: 50% -2px auto;
+  border-top: 2px solid var(--loss);
+  transform: rotate(-35deg);
+}
+
+.build-item .badge {
+  position: absolute;
+  right: -2px;
+  bottom: -2px;
+  min-width: 14px;
+  padding: 0 3px;
+  border-radius: 4px;
+  font-size: 10px;
+  line-height: 14px;
+  text-align: center;
+  background: var(--bg);
+  color: var(--text);
+}
+
+.build-item .item-fallback {
+  font-size: 11px;
+  padding: 2px 4px;
+}
+
+.toggle.small {
+  font-size: 12px;
+  margin-left: 0;
+}

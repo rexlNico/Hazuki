@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ExternalLink, FolderOpen, Scissors, Trash2 } from "lucide-react";
 import { ChampionIcon, ClipKindIcon, ItemIcon, MomentIcon } from "./Icons";
+import BuildOrder from "./BuildOrder";
 import {
   clipSrc,
   deleteClip,
@@ -297,6 +298,12 @@ function GameBody({ detail, reload }: { detail: GameDetail; reload: () => void }
           playing={playingClip}
           onPlay={setPlayingClip}
           reload={reload}
+        />
+        <BuildOrder
+          build={record.build ?? []}
+          canSeek={!!detail.videoPath}
+          // Game clock → video time, starting a moment before the purchase.
+          onSeek={(gameTime) => seek(Math.max(0, gameTime + (record.gameTimeOffset ?? 0) - 3))}
         />
         <StatsPanel detail={detail} />
       </aside>

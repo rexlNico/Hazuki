@@ -2,6 +2,7 @@ mod clips;
 mod desktop;
 mod ffmpeg;
 mod highlights;
+mod items;
 mod lcu;
 mod live;
 mod obs_recorder;

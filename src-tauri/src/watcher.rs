@@ -19,13 +19,15 @@ use crate::ffmpeg::Ffmpeg;
 use crate::lcu::{self, LcuClient};
 use crate::live::{GameEvent, LiveClient};
 use crate::recorder::SharedRecorder;
+use crate::items::ItemTracker;
 use crate::session::GameRecord;
 use crate::settings::{self, SettingsStore};
 use crate::storage;
 
 const TICK: Duration = Duration::from_secs(1);
 const DISCOVER_EVERY: Duration = Duration::from_secs(5);
-const SNAPSHOT_EVERY: Duration = Duration::from_secs(10);
+/// Also the item-tracking resolution: purchases are timed to within this.
+const SNAPSHOT_EVERY: Duration = Duration::from_secs(2);
 /// Consecutive failed live polls (after it was reachable) that mean the game closed.
 const LIVE_LOST_TICKS: u32 = 10;
 /// How long to wait for end-of-game stats before saving without them.
@@ -59,6 +61,7 @@ struct ActiveGame {
     live_seen: bool,
     live_failures: u32,
     last_snapshot: Option<Instant>,
+    items: ItemTracker,
 }
 
 struct AwaitingStats {
@@ -257,6 +260,7 @@ impl Watcher {
             live_seen: false,
             live_failures: 0,
             last_snapshot: None,
+            items: ItemTracker::default(),
         })
     }
 
@@ -278,10 +282,12 @@ impl Watcher {
                     }
 
                 if game.last_snapshot.is_none_or(|t| t.elapsed() >= SNAPSHOT_EVERY)
-                    && let Ok(snapshot) = self.live.all_game_data().await {
-                        game.record.apply_snapshot(snapshot);
-                        game.last_snapshot = Some(Instant::now());
-                    }
+                    && let Ok(snapshot) = self.live.all_game_data().await
+                {
+                    game.record.apply_snapshot(snapshot);
+                    game.last_snapshot = Some(Instant::now());
+                    track_items(&mut game);
+                }
             }
             Err(_) if game.live_seen => game.live_failures += 1,
             Err(_) => {}
@@ -422,6 +428,16 @@ impl Watcher {
             self.last_status = Some(status);
         }
     }
+}
+
+/// Feed the latest snapshot's inventory into the build-order tracker.
+fn track_items(game: &mut ActiveGame) {
+    let Some(snapshot) = game.record.live_snapshot.as_ref() else { return };
+    let Some(me) = game.record.my_player(snapshot) else { return };
+    let gold = snapshot["activePlayer"]["currentGold"].as_f64();
+    let game_time = snapshot["gameData"]["gameTime"].as_f64().unwrap_or(0.0);
+    game.items.update(&me["items"], gold, game_time);
+    game.record.build = game.items.entries().to_vec();
 }
 
 fn champ_suffix(record: &GameRecord) -> String {
