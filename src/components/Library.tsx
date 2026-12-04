@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { ChampionIcon } from "./Icons";
+import { Cloud, CloudCheck, CloudOff } from "lucide-react";
+import { useCloudEnabled } from "../uploads";
 import {
   formatDuration,
   formatTime,
@@ -84,6 +86,8 @@ export default function Library({ status, onOpen }: { status: Status | null; onO
     ];
     return () => unlisten.forEach((p) => p.then((fn) => fn()));
   }, []);
+
+  const cloudEnabled = useCloudEnabled();
 
   const toggleFavorite = async (g: GameSummary) => {
     await setFavorite(g.id, !g.favorite);
@@ -205,11 +209,7 @@ export default function Library({ status, onOpen }: { status: Status | null; onO
                       ? `${g.clipCount} clip${g.clipCount === 1 ? "" : "s"}`
                       : `${g.highlightCount} highlight${g.highlightCount === 1 ? "" : "s"}`}
                   </span>
-                  {g.inCloud && (
-                    <span className="pill" title="Full recording backed up to the cloud">
-                      ☁ cloud
-                    </span>
-                  )}
+                  {cloudEnabled && <CloudStatus game={g} />}
                   {!g.hasVideo && (
                     <span className="pill" title={g.videoRemoved ? "Full recording deleted; clips and stats kept" : undefined}>
                       {g.videoRemoved ? "clips only" : "no video"}
@@ -222,5 +222,37 @@ export default function Library({ status, onOpen }: { status: Status | null; onO
         )}
       </section>
     </main>
+  );
+}
+
+/** Cloud backup state of a game: everything / part / nothing uploaded. */
+function CloudStatus({ game: g }: { game: GameSummary }) {
+  const hasVideo = g.hasVideo || g.cloudVideo;
+  const total = (hasVideo ? 1 : 0) + g.clipCount;
+  const done = (g.cloudVideo ? 1 : 0) + g.cloudClips;
+  const parts = [
+    hasVideo ? `Recording: ${g.cloudVideo ? "in cloud" : "not uploaded"}` : null,
+    g.clipCount ? `Clips: ${g.cloudClips} of ${g.clipCount} in cloud` : null,
+  ].filter(Boolean);
+  const title = parts.join(" · ") || "Nothing to upload";
+
+  if (total > 0 && done === total) {
+    return (
+      <span className="cloud-status full" title={title}>
+        <CloudCheck size={16} />
+      </span>
+    );
+  }
+  if (done > 0) {
+    return (
+      <span className="cloud-status partial" title={title}>
+        <Cloud size={16} />
+      </span>
+    );
+  }
+  return (
+    <span className="cloud-status none" title={title}>
+      <CloudOff size={16} />
+    </span>
   );
 }

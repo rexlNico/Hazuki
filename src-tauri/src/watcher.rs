@@ -383,11 +383,11 @@ impl Watcher {
                 if config.cloud.auto_upload_recordings
                     && let Ok(record) = crate::session::load(&root, &id)
                 {
-                    uploads.enqueue_recording(&app, &record);
+                    uploads.enqueue_recording(&record);
                 }
                 if config.cloud.auto_upload_clips {
                     for file in &new_clips {
-                        uploads.enqueue_clip(&app, &id, file);
+                        uploads.enqueue_clip(&id, file);
                     }
                 }
             }

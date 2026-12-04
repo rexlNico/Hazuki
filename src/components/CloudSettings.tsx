@@ -181,6 +181,23 @@ export default function CloudSettings({ draft, update }: { draft: Settings; upda
             )}
           </div>
 
+          <div className="form cloud-options">
+            <label htmlFor="cloud-limit">Upload speed limit</label>
+            <div className="inline">
+              <input
+                id="cloud-limit"
+                className="input num"
+                type="number"
+                min={0}
+                step={1}
+                value={cloud.maxUploadMbps}
+                onChange={(e) => set((c) => ({ ...c, maxUploadMbps: Math.max(0, Number(e.target.value) || 0) }))}
+              />
+              <span>Mbit/s</span>
+              <span className="muted small">0 = no limit · applies immediately, also to running uploads</span>
+            </div>
+          </div>
+
           <div className="checks cloud-options">
             <label>
               <input

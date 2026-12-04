@@ -6,6 +6,7 @@
 //! Secrets (app password / secret key) live in the Windows Credential Manager,
 //! never in the settings file.
 
+pub mod control;
 pub mod nextcloud;
 pub mod s3;
 
@@ -82,6 +83,8 @@ pub struct CloudSettings {
     pub auto_upload_recordings: bool,
     /// Hold uploads while a game is being recorded, to avoid lag.
     pub pause_while_playing: bool,
+    /// Upload speed limit in Mbit/s; 0 = unlimited.
+    pub max_upload_mbps: f64,
 }
 
 impl Default for CloudSettings {
@@ -93,6 +96,7 @@ impl Default for CloudSettings {
             auto_upload_clips: false,
             auto_upload_recordings: false,
             pause_while_playing: true,
+            max_upload_mbps: 0.0,
         }
     }
 }
@@ -103,6 +107,9 @@ impl CloudSettings {
     }
 
     pub fn validate(&self) -> Result<()> {
+        if !(self.max_upload_mbps >= 0.0 && self.max_upload_mbps.is_finite()) {
+            bail!("upload limit must be 0 (unlimited) or more");
+        }
         match self.provider {
             CloudProvider::None => {}
             CloudProvider::Nextcloud => {
@@ -158,15 +165,9 @@ pub fn get_secret(provider: CloudProvider) -> Option<String> {
 }
 
 /// Upload progress callback: `(bytes sent, total bytes)`.
-pub type Progress<'a> = &'a (dyn Fn(u64, u64) + Send + Sync);
-/// Asked between chunks; returns when uploading may continue (e.g. after a game).
-pub type Gate<'a> = &'a (dyn Fn() -> futures_gate::GateFuture + Send + Sync);
+pub type Progress = std::sync::Arc<dyn Fn(u64, u64) + Send + Sync>;
 
-pub mod futures_gate {
-    use std::future::Future;
-    use std::pin::Pin;
-    pub type GateFuture = Pin<Box<dyn Future<Output = ()> + Send>>;
-}
+pub use control::UploadControl;
 
 /// A configured destination.
 pub enum CloudTarget {
@@ -194,10 +195,26 @@ impl CloudTarget {
     }
 
     /// Upload `local` to `<base>/<remote>` (`remote` uses `/` separators).
-    pub async fn upload(&self, local: &Path, remote: &str, progress: Progress<'_>, gate: Gate<'_>) -> Result<()> {
+    pub async fn upload(&self, local: &Path, remote: &str, progress: Progress, control: &UploadControl) -> Result<()> {
         match self {
-            Self::Nextcloud(n) => n.upload(local, remote, progress, gate).await,
-            Self::S3(s) => s.upload(local, remote, progress, gate).await,
+            Self::Nextcloud(n) => n.upload(local, remote, progress, control).await,
+            Self::S3(s) => s.upload(local, remote, progress, control).await,
+        }
+    }
+
+    /// Delete one remote file; a missing file is not an error.
+    pub async fn delete_file(&self, remote: &str) -> Result<()> {
+        match self {
+            Self::Nextcloud(n) => n.delete(remote).await,
+            Self::S3(s) => s.delete_file(remote).await,
+        }
+    }
+
+    /// Delete a remote folder (e.g. a whole game) and everything in it.
+    pub async fn delete_dir(&self, remote: &str) -> Result<()> {
+        match self {
+            Self::Nextcloud(n) => n.delete(remote).await,
+            Self::S3(s) => s.delete_prefix(remote).await,
         }
     }
 }

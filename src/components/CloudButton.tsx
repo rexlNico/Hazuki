@@ -11,9 +11,11 @@ export default function CloudButton(props: {
   status: UploadStatus | undefined;
   uploaded: boolean;
   onUpload: () => Promise<void>;
+  /** Remove the cloud copy (asks for confirmation). */
+  onDelete?: () => Promise<void>;
   label?: string;
 }) {
-  const { status, uploaded, onUpload, label } = props;
+  const { status, uploaded, onUpload, onDelete, label } = props;
   const [error, setError] = useState<string | null>(null);
 
   const start = () => {
@@ -33,18 +35,37 @@ export default function CloudButton(props: {
   }
   if (state === "paused") {
     return (
-      <span className="cloud-btn busy" title="Paused while a game is being recorded">
+      <span
+        className="cloud-btn busy"
+        title={status?.hold === "game" ? "Paused while a game is being recorded" : "Paused (resume in the Uploads tab)"}
+      >
         <Pause size={15} />
         {label !== undefined && <span>Paused</span>}
       </span>
     );
   }
-  if (uploaded || state === "done") {
+  if ((uploaded || state === "done") && state !== "stopped" && state !== "failed") {
+    if (!onDelete) {
+      return (
+        <span className="cloud-btn done" title="Backed up to the cloud">
+          <CloudCheck size={15} />
+          {label !== undefined && <span>In cloud</span>}
+        </span>
+      );
+    }
     return (
-      <span className="cloud-btn done" title="Backed up to the cloud">
+      <button
+        className="cloud-btn done"
+        title="Backed up to the cloud. Click to delete the cloud copy (the local file stays)."
+        onClick={() => {
+          if (!confirm("Delete the cloud copy? The file on this PC is kept.")) return;
+          setError(null);
+          onDelete().catch((e) => setError(String(e)));
+        }}
+      >
         <CloudCheck size={15} />
         {label !== undefined && <span>In cloud</span>}
-      </span>
+      </button>
     );
   }
   const failed = state === "failed" || error;

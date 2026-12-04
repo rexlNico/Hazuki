@@ -13,7 +13,8 @@ use reqwest::{Method, StatusCode};
 use tokio::io::AsyncReadExt;
 use tokio::sync::OnceCell;
 
-use super::{Gate, NextcloudSettings, Progress};
+use super::control::{SLICE, UploadControl};
+use super::{NextcloudSettings, Progress};
 
 /// Files above this use chunked upload; also the chunk size.
 const DEFAULT_CHUNK: usize = 50 * 1024 * 1024;
@@ -135,7 +136,17 @@ impl Nextcloud {
         Ok(format!("Connected as {user}; uploads go to /{}", self.folder))
     }
 
-    pub async fn upload(&self, local: &Path, remote: &str, progress: Progress<'_>, gate: Gate<'_>) -> Result<()> {
+    /// `DELETE` a file or folder (folders are removed recursively); 404 is fine.
+    pub async fn delete(&self, remote: &str) -> Result<()> {
+        let url = self.files_url(remote).await?;
+        let res = self.request(Method::DELETE, &url).send().await?;
+        if !(res.status().is_success() || res.status() == StatusCode::NOT_FOUND) {
+            bail!("delete failed: {}", res.status());
+        }
+        Ok(())
+    }
+
+    pub async fn upload(&self, local: &Path, remote: &str, progress: Progress, control: &UploadControl) -> Result<()> {
         let mut file = tokio::fs::File::open(local)
             .await
             .with_context(|| format!("cannot open {}", local.display()))?;
@@ -148,12 +159,11 @@ impl Nextcloud {
         let dest = self.files_url(remote).await?;
 
         if total as usize <= self.chunk_size {
-            let mut body = Vec::with_capacity(total as usize);
-            file.read_to_end(&mut body).await?;
-            let res = self.request(Method::PUT, &dest).body(body).send().await?;
-            if !res.status().is_success() {
-                bail!("upload failed: {}", res.status());
-            }
+            let mut data = Vec::with_capacity(total as usize);
+            file.read_to_end(&mut data).await?;
+            let body = throttled_body(data, control.clone(), progress.clone(), 0, total);
+            let res = self.request(Method::PUT, &dest).body(body).send().await;
+            check_sent(res, control)?;
             progress(total, total);
             return Ok(());
         }
@@ -191,17 +201,15 @@ impl Nextcloud {
                 if filled == 0 {
                     break;
                 }
-                gate().await;
+                let body = throttled_body(buf[..filled].to_vec(), control.clone(), progress.clone(), sent, total);
                 let res = self
                     .request(Method::PUT, &format!("{upload_dir}/{index:05}"))
                     .header("Destination", &dest)
                     .header("OC-Total-Length", total.to_string())
-                    .body(buf[..filled].to_vec())
+                    .body(body)
                     .send()
-                    .await?;
-                if !res.status().is_success() {
-                    bail!("chunk {index} failed: {}", res.status());
-                }
+                    .await;
+                check_sent(res, control).with_context(|| format!("chunk {index}"))?;
                 sent += filled as u64;
                 progress(sent, total);
                 index += 1;
@@ -226,6 +234,39 @@ impl Nextcloud {
         }
         result
     }
+}
+
+/// Request body that releases data in slices through the upload control
+/// (speed limit, pause, stop) and reports progress as it goes.
+fn throttled_body(data: Vec<u8>, control: UploadControl, progress: Progress, base: u64, total: u64) -> reqwest::Body {
+    let stream = futures_util::stream::unfold((data, 0usize), move |(data, offset)| {
+        let (control, progress) = (control.clone(), progress.clone());
+        async move {
+            if offset >= data.len() {
+                return None;
+            }
+            let end = (offset + SLICE).min(data.len());
+            if let Err(e) = control.acquire(end - offset).await {
+                return Some((Err(std::io::Error::other(e.to_string())), (data, usize::MAX)));
+            }
+            let piece = data[offset..end].to_vec();
+            progress(base + end as u64, total);
+            Some((Ok::<_, std::io::Error>(piece), (data, end)))
+        }
+    });
+    reqwest::Body::wrap_stream(stream)
+}
+
+/// Turn a send result into an error, preferring "stopped" if the user cancelled.
+fn check_sent(res: reqwest::Result<reqwest::Response>, control: &UploadControl) -> Result<()> {
+    if control.is_cancelled() {
+        bail!(super::control::Cancelled);
+    }
+    let res = res?;
+    if !res.status().is_success() {
+        bail!("upload failed: {}", res.status());
+    }
+    Ok(())
 }
 
 /// Unique-enough id for an upload folder.
@@ -268,8 +309,12 @@ mod tests {
         path
     }
 
-    fn open_gate() -> super::super::futures_gate::GateFuture {
-        Box::pin(async {})
+    type Seen = std::sync::Arc<Mutex<Vec<(u64, u64)>>>;
+
+    fn recorder() -> (Progress, Seen) {
+        let seen = std::sync::Arc::new(Mutex::new(Vec::new()));
+        let s = seen.clone();
+        (std::sync::Arc::new(move |a, b| s.lock().unwrap().push((a, b))), seen)
     }
 
     #[test]
@@ -290,11 +335,11 @@ mod tests {
 
         let nc = Nextcloud::new(&settings(&server.uri()), "app-pass").unwrap();
         let file = temp_file("small", 1000);
-        let seen = Mutex::new(Vec::new());
-        nc.upload(&file, "g1/clips/a.mp4", &|s, t| seen.lock().unwrap().push((s, t)), &open_gate)
+        let (progress, seen) = recorder();
+        nc.upload(&file, "g1/clips/a.mp4", progress, &crate::cloud::control::test_control())
             .await
             .unwrap();
-        assert_eq!(seen.into_inner().unwrap(), [(1000, 1000)]);
+        assert_eq!(seen.lock().unwrap().last(), Some(&(1000, 1000)));
         std::fs::remove_file(file).unwrap();
     }
 
@@ -325,12 +370,48 @@ mod tests {
 
         let nc = Nextcloud::new(&settings(&server.uri()), "app-pass").unwrap().with_chunk_size(1000);
         let file = temp_file("large", 2500);
-        let seen = Mutex::new(Vec::new());
-        nc.upload(&file, "g1/video.mp4", &|s, t| seen.lock().unwrap().push((s, t)), &open_gate)
+        let (progress, seen) = recorder();
+        nc.upload(&file, "g1/video.mp4", progress, &crate::cloud::control::test_control())
             .await
             .unwrap();
-        assert_eq!(seen.into_inner().unwrap(), [(1000, 2500), (2000, 2500), (2500, 2500)]);
+        let seen = seen.lock().unwrap();
+        for done in [1000, 2000, 2500] {
+            assert!(seen.contains(&(done, 2500)), "missing progress {done}: {seen:?}");
+        }
         std::fs::remove_file(file).unwrap();
+    }
+
+    #[tokio::test]
+    async fn stopped_upload_reports_cancelled() {
+        let server = server_with_user().await;
+        Mock::given(method("PUT")).respond_with(ResponseTemplate::new(201)).mount(&server).await;
+        let nc = Nextcloud::new(&settings(&server.uri()), "app-pass").unwrap();
+        let file = temp_file("cancel", 1000);
+        let control = crate::cloud::control::test_control();
+        control.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        let (progress, _) = recorder();
+        let err = nc.upload(&file, "g1/clips/b.mp4", progress, &control).await.unwrap_err();
+        assert!(crate::cloud::control::is_cancelled(&err), "{err:#}");
+        std::fs::remove_file(file).unwrap();
+    }
+
+    #[tokio::test]
+    async fn deletes_remote_file_and_tolerates_missing() {
+        let server = server_with_user().await;
+        Mock::given(method("DELETE"))
+            .and(path("/remote.php/dav/files/me/Hazuki/g1/clips/a.mp4"))
+            .respond_with(ResponseTemplate::new(204))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("DELETE"))
+            .and(path("/remote.php/dav/files/me/Hazuki/g2"))
+            .respond_with(ResponseTemplate::new(404))
+            .mount(&server)
+            .await;
+        let nc = Nextcloud::new(&settings(&server.uri()), "app-pass").unwrap();
+        nc.delete("g1/clips/a.mp4").await.unwrap();
+        nc.delete("g2").await.unwrap();
     }
 
     #[tokio::test]

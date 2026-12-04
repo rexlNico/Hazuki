@@ -34,7 +34,7 @@ anyhow = "1.0.105"
 chrono = { version = "0.4.45", features = ["serde"] }
 dirs = "7.0.0"
 log = "0.4.35"
-reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "json"] }
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "json", "stream"] }
 tauri-plugin-log = "2.10.2"
 libobs-wrapper = { version = "10.0.2", default-features = false, features = ["enable_runtime", "logging_crash_handler"] }
 libobs-simple = "9.0.1"
@@ -47,6 +47,7 @@ tauri-plugin-updater = "2.14.1"
 tauri-plugin-process = "2.4.0"
 keyring = "4"
 rust-s3 = { version = "0.39", default-features = false, features = ["tokio-rustls-tls", "fail-on-err"] }
+futures-util = "0.3"
 
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration
@@ -61,4 +62,5 @@ panic = "abort"
 strip = true
 
 [dev-dependencies]
+tokio = { version = "1.54.1", features = ["test-util", "macros", "rt-multi-thread"] }
 wiremock = "0.6.5"

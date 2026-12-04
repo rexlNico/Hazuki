@@ -7,6 +7,7 @@ import { uploadOf, useCloudEnabled, useUploads } from "../uploads";
 import {
   clipSrc,
   deleteClip,
+  deleteCloud,
   deleteGame,
   deleteRecording,
   exportClip,
@@ -114,6 +115,12 @@ function GameActions(props: { detail: GameDetail; reload: () => void; onDeleted:
   const removeGame = () =>
     run(async () => {
       if (!confirm("Delete this game completely, including all its clips? This cannot be undone.")) return;
+      if (
+        record.uploaded.length > 0 &&
+        confirm("This game is also backed up to the cloud. Delete the cloud copy too?\n\nOK = delete from the cloud as well, Cancel = keep the cloud copy.")
+      ) {
+        await deleteCloud(record.id, []);
+      }
       await deleteGame(record.id);
       props.onDeleted();
     });
@@ -139,6 +146,10 @@ function GameActions(props: { detail: GameDetail; reload: () => void; onDeleted:
           status={uploadOf(uploads, record.id, video)}
           uploaded={record.uploaded.some((u) => u.path === video)}
           onUpload={() => uploadRecording(record.id)}
+          onDelete={async () => {
+            await deleteCloud(record.id, [video]);
+            props.reload();
+          }}
         />
       )}
       <button className="btn ghost" onClick={() => revealClip(record.id)}>
@@ -598,6 +609,10 @@ function ClipList(props: {
                     status={uploadOf(uploads, record.id, `clips/${c.file}`)}
                     uploaded={record.uploaded.some((u) => u.path === `clips/${c.file}`)}
                     onUpload={() => uploadClip(record.id, c.file)}
+                    onDelete={async () => {
+                      await deleteCloud(record.id, [`clips/${c.file}`]);
+                      reload();
+                    }}
                   />
                 )}
                 <button className="icon-btn" title="Open in video player" onClick={() => act(() => openClip(record.id, c.file))}>

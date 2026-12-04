@@ -60,7 +60,9 @@ struct GameSummary {
     favorite: bool,
     video_removed: bool,
     /// The full recording is backed up to the cloud.
-    in_cloud: bool,
+    cloud_video: bool,
+    /// How many of the game's clips are backed up.
+    cloud_clips: usize,
 }
 
 impl GameSummary {
@@ -75,7 +77,12 @@ impl GameSummary {
             has_video: video_path(&r, root).is_some(),
             favorite: r.favorite,
             video_removed: r.video_removed,
-            in_cloud: r.video_file.as_ref().is_some_and(|v| r.uploaded.iter().any(|u| &u.path == v)),
+            cloud_video: r.video_file.as_ref().is_some_and(|v| r.uploaded.iter().any(|u| &u.path == v)),
+            cloud_clips: r
+                .clips
+                .iter()
+                .filter(|c| r.uploaded.iter().any(|u| u.path == format!("{}/{}", clips::CLIPS_DIR, c.file)))
+                .count(),
             id: r.id,
             started_at: r.started_at,
             ended_at: r.ended_at,
@@ -196,7 +203,7 @@ fn auto_upload_clips<'a>(app: &tauri::AppHandle, root: &RecordingsRoot, game: &s
     }
     if let Some(uploads) = app.try_state::<Arc<uploads::Uploads>>() {
         for file in files {
-            uploads.enqueue_clip(app, game, file);
+            uploads.enqueue_clip(game, file);
         }
     }
 }
@@ -225,7 +232,6 @@ async fn export_clip(
 
 #[tauri::command]
 fn upload_recording(
-    app: tauri::AppHandle,
     root: State<'_, RecordingsRoot>,
     uploads: State<'_, Arc<uploads::Uploads>>,
     id: String,
@@ -234,13 +240,12 @@ fn upload_recording(
         return Err("Set up cloud storage in Settings first".into());
     }
     let record = load_record(&root.path(), &id)?;
-    uploads.enqueue_recording(&app, &record);
+    uploads.enqueue_recording(&record);
     Ok(())
 }
 
 #[tauri::command]
 fn upload_clip(
-    app: tauri::AppHandle,
     root: State<'_, RecordingsRoot>,
     uploads: State<'_, Arc<uploads::Uploads>>,
     id: String,
@@ -250,13 +255,74 @@ fn upload_clip(
         return Err("Set up cloud storage in Settings first".into());
     }
     clip_file(&root.path(), &id, &file)?;
-    uploads.enqueue_clip(&app, &id, &file);
+    uploads.enqueue_clip(&id, &file);
     Ok(())
 }
 
 #[tauri::command]
 fn upload_statuses(uploads: State<'_, Arc<uploads::Uploads>>) -> Vec<uploads::UploadStatus> {
     uploads.statuses()
+}
+
+#[tauri::command]
+fn upload_queue(uploads: State<'_, Arc<uploads::Uploads>>) -> uploads::QueueView {
+    uploads.view()
+}
+
+#[tauri::command]
+fn upload_stop(uploads: State<'_, Arc<uploads::Uploads>>, game: String, path: String) {
+    uploads.stop(&game, &path);
+}
+
+#[tauri::command]
+fn upload_retry(
+    root: State<'_, RecordingsRoot>,
+    uploads: State<'_, Arc<uploads::Uploads>>,
+    game: String,
+    path: String,
+) -> Result<(), String> {
+    if !valid_id(&game) || path.contains("..") || path.contains('\\') {
+        return Err("invalid upload".into());
+    }
+    if !root.0.get().cloud.enabled() {
+        return Err("Set up cloud storage in Settings first".into());
+    }
+    uploads.retry(&game, &path);
+    Ok(())
+}
+
+#[tauri::command]
+fn uploads_set_paused(uploads: State<'_, Arc<uploads::Uploads>>, paused: bool) {
+    uploads.set_paused(paused);
+}
+
+#[tauri::command]
+fn uploads_clear_finished(uploads: State<'_, Arc<uploads::Uploads>>) {
+    uploads.clear_finished();
+}
+
+/// Delete files from cloud storage. `paths` are relative to the game folder
+/// (`video.mp4`, `game.json`, `clips/<file>`); empty = the whole game folder.
+#[tauri::command]
+async fn delete_cloud(
+    root: State<'_, RecordingsRoot>,
+    uploads: State<'_, Arc<uploads::Uploads>>,
+    id: String,
+    paths: Vec<String>,
+) -> Result<(), String> {
+    if !valid_id(&id) || paths.iter().any(|p| p.contains("..") || p.contains('\\')) {
+        return Err("invalid cloud path".into());
+    }
+    // Don't race an upload of the same files.
+    for path in &paths {
+        uploads.stop(&id, path);
+    }
+    if paths.is_empty() && uploads.is_pending(&id) {
+        return Err("Stop this game's uploads first".into());
+    }
+    uploads::delete_remote(&root.0, &id, &paths).await.map_err(|e| format!("{e:#}"))?;
+    uploads.forget(&id, &paths);
+    Ok(())
 }
 
 /// Store the app password / secret key in the Windows Credential Manager.
@@ -320,6 +386,9 @@ async fn save_settings(
             .allow_directory(&settings.recordings_dir, true)?;
         store.save(settings.clone())?;
         recorder.lock().unwrap().set_config(settings.recorder_config());
+        if let Some(uploads) = app.try_state::<Arc<uploads::Uploads>>() {
+            uploads.set_limit_mbps(settings.cloud.max_upload_mbps);
+        }
         // A lower cap may require cleanup right away.
         let keep = |game: &str| {
             app.try_state::<Arc<uploads::Uploads>>().is_some_and(|u| u.is_pending(game))
@@ -472,7 +541,11 @@ pub fn run() {
                 log::error!("ffmpeg.exe not found next to the executable; clips are disabled");
             }
             app.manage(FfmpegState(ffmpeg.clone()));
-            app.manage(uploads::Uploads::start(app.handle().clone(), store.clone()));
+            let queue_file = app.path().app_data_dir()?.join("upload-queue.json");
+            if let Some(dir) = queue_file.parent() {
+                std::fs::create_dir_all(dir)?;
+            }
+            app.manage(uploads::Uploads::start(app.handle().clone(), store.clone(), queue_file));
 
             let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
             app.manage(desktop::WatcherChannel(tx));
@@ -518,6 +591,12 @@ pub fn run() {
             upload_recording,
             upload_clip,
             upload_statuses,
+            upload_queue,
+            upload_stop,
+            upload_retry,
+            uploads_set_paused,
+            uploads_clear_finished,
+            delete_cloud,
             set_cloud_secret,
             has_cloud_secret,
             test_cloud

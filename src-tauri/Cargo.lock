@@ -2064,6 +2064,7 @@ dependencies = [
  "cargo-obs-build",
  "chrono",
  "dirs 7.0.0",
+ "futures-util",
  "keyring",
  "libobs-simple",
  "libobs-wrapper",

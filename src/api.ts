@@ -34,7 +34,8 @@ export interface GameSummary {
   hasVideo: boolean;
   favorite: boolean;
   videoRemoved: boolean;
-  inCloud: boolean;
+  cloudVideo: boolean;
+  cloudClips: number;
 }
 
 export type MomentKind = "kill" | "multikill" | "death" | "assist" | "objective";
@@ -128,9 +129,11 @@ export interface CloudSettings {
   autoUploadClips: boolean;
   autoUploadRecordings: boolean;
   pauseWhilePlaying: boolean;
+  /** Mbit/s; 0 = unlimited. */
+  maxUploadMbps: number;
 }
 
-export type UploadState = "queued" | "uploading" | "paused" | "done" | "failed";
+export type UploadState = "queued" | "uploading" | "paused" | "done" | "failed" | "stopped";
 
 export interface UploadStatus {
   game: string;
@@ -140,6 +143,15 @@ export interface UploadStatus {
   sent: number;
   total: number;
   error: string | null;
+  /** Why a paused upload waits. */
+  hold: "user" | "game" | null;
+}
+
+export interface QueueView {
+  paused: boolean;
+  limitMbps: number;
+  /** Running first, then queued in order, then recent history. */
+  items: UploadStatus[];
 }
 
 export interface UploadedFile {
@@ -189,12 +201,20 @@ export const deleteGame = (id: string) => invoke<void>("delete_game", { id });
 export const uploadRecording = (id: string) => invoke<void>("upload_recording", { id });
 export const uploadClip = (id: string, file: string) => invoke<void>("upload_clip", { id, file });
 export const uploadStatuses = () => invoke<UploadStatus[]>("upload_statuses");
+export const uploadQueue = () => invoke<QueueView>("upload_queue");
+export const uploadStop = (game: string, path: string) => invoke<void>("upload_stop", { game, path });
+export const uploadRetry = (game: string, path: string) => invoke<void>("upload_retry", { game, path });
+export const setUploadsPaused = (paused: boolean) => invoke<void>("uploads_set_paused", { paused });
+export const clearFinishedUploads = () => invoke<void>("uploads_clear_finished");
+/** Paths relative to the game folder; empty = the game's whole cloud folder. */
+export const deleteCloud = (id: string, paths: string[]) => invoke<void>("delete_cloud", { id, paths });
 export const setCloudSecret = (provider: CloudProvider, secret: string) =>
   invoke<void>("set_cloud_secret", { provider, secret });
 export const hasCloudSecret = (provider: CloudProvider) => invoke<boolean>("has_cloud_secret", { provider });
 export const testCloud = (cloud: CloudSettings) => invoke<string>("test_cloud", { cloud });
-export const onUpload = (cb: (s: UploadStatus) => void): Promise<UnlistenFn> =>
-  listen<UploadStatus>("hazuki://upload", (e) => cb(e.payload));
+/** Payload is null for bulk changes (e.g. history cleared). */
+export const onUpload = (cb: (s: UploadStatus | null) => void): Promise<UnlistenFn> =>
+  listen<UploadStatus | null>("hazuki://upload", (e) => cb(e.payload));
 
 export const getStatus = () => invoke<Status>("get_status");
 export const listGames = () => invoke<GameSummary[]>("list_games");
