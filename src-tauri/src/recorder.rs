@@ -1,13 +1,18 @@
 //! Video recorder abstraction. The libobs implementation plugs in here; until
 //! then [`NoopRecorder`] only logs, so detection can be tested end to end.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
+
+use std::sync::{Arc, Mutex};
 
 use anyhow::Result;
 
+/// Recorder shared between the game watcher and UI commands (e.g. test recording).
+pub type SharedRecorder = Arc<Mutex<Box<dyn Recorder>>>;
+
 pub trait Recorder: Send {
-    /// Start recording into `output` (file path without extension decided by the impl).
-    fn start(&mut self, output: &Path) -> Result<()>;
+    /// Start recording into the game folder `dir`; returns the video file path.
+    fn start(&mut self, dir: &Path) -> Result<PathBuf>;
     /// Stop recording and finalize the file.
     fn stop(&mut self) -> Result<()>;
     fn is_recording(&self) -> bool;
@@ -19,10 +24,10 @@ pub struct NoopRecorder {
 }
 
 impl Recorder for NoopRecorder {
-    fn start(&mut self, output: &Path) -> Result<()> {
-        log::info!("[noop recorder] start -> {}", output.display());
+    fn start(&mut self, dir: &Path) -> Result<PathBuf> {
+        log::info!("[noop recorder] start -> {}", dir.display());
         self.recording = true;
-        Ok(())
+        Ok(dir.join("video.none"))
     }
 
     fn stop(&mut self) -> Result<()> {

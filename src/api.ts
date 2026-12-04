@@ -32,6 +32,7 @@ export interface GameSummary {
 export const getStatus = () => invoke<Status>("get_status");
 export const listGames = () => invoke<GameSummary[]>("list_games");
 export const recordingsRoot = () => invoke<string>("recordings_root");
+export const testRecording = () => invoke<string>("test_recording");
 
 export const onStatus = (cb: (s: Status) => void): Promise<UnlistenFn> =>
   listen<Status>("hazuki://status", (e) => cb(e.payload));

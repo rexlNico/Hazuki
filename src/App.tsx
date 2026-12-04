@@ -8,6 +8,7 @@ import {
   onStatus,
   queueName,
   recordingsRoot,
+  testRecording,
   type GameEvent,
   type GameSummary,
   type Status,
@@ -44,6 +45,16 @@ export default function App() {
   const [feed, setFeed] = useState<GameEvent[]>([]);
   const [games, setGames] = useState<GameSummary[]>([]);
   const [root, setRoot] = useState("");
+  const [testState, setTestState] = useState<string | null>(null);
+
+  const runTest = async () => {
+    setTestState("Recording 5 seconds…");
+    try {
+      setTestState(`Saved: ${await testRecording()}`);
+    } catch (e) {
+      setTestState(`Failed: ${e}`);
+    }
+  };
 
   useEffect(() => {
     getStatus().then(setStatus);
@@ -73,8 +84,13 @@ export default function App() {
           </span>
           {status?.phase && <span className="pill">{status.phase}</span>}
           {status?.recording && <span className="pill rec">● REC</span>}
+          <button className="btn" onClick={runTest} disabled={status?.recording}>
+            Test recording
+          </button>
         </div>
       </header>
+
+      {testState && <p className="muted small">{testState}</p>}
 
       <section className="card">
         <h2>Current game</h2>

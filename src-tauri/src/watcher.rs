@@ -13,7 +13,7 @@ use tauri::{AppHandle, Emitter, Manager};
 
 use crate::lcu::{self, LcuClient};
 use crate::live::{GameEvent, LiveClient};
-use crate::recorder::Recorder;
+use crate::recorder::SharedRecorder;
 use crate::session::GameRecord;
 
 const TICK: Duration = Duration::from_secs(1);
@@ -63,7 +63,7 @@ enum State {
 
 pub struct Watcher {
     app: AppHandle,
-    recorder: Box<dyn Recorder>,
+    recorder: SharedRecorder,
     recordings_root: PathBuf,
     lcu: Option<LcuClient>,
     last_discover: Option<Instant>,
@@ -74,7 +74,7 @@ pub struct Watcher {
 }
 
 impl Watcher {
-    pub fn new(app: AppHandle, recorder: Box<dyn Recorder>, recordings_root: PathBuf) -> anyhow::Result<Self> {
+    pub fn new(app: AppHandle, recorder: SharedRecorder, recordings_root: PathBuf) -> anyhow::Result<Self> {
         Ok(Self {
             app,
             recorder,
@@ -157,7 +157,7 @@ impl Watcher {
             Some(lcu) => lcu.gameflow_session().await.unwrap_or_default(),
             None => serde_json::Value::Null,
         };
-        let record = GameRecord::new(&session);
+        let mut record = GameRecord::new(&session);
         log::info!(
             "game started (queue {:?}, mode {:?}) -> {}",
             record.queue_id,
@@ -169,8 +169,11 @@ impl Watcher {
         if let Err(e) = std::fs::create_dir_all(&dir) {
             log::error!("cannot create {}: {e:#}", dir.display());
         }
-        if let Err(e) = self.recorder.start(&dir.join("video")) {
-            log::error!("recorder failed to start: {e:#}");
+        match tokio::task::block_in_place(|| self.recorder.lock().unwrap().start(&dir)) {
+            Ok(video) => {
+                record.video_file = video.file_name().map(|n| n.to_string_lossy().into_owned());
+            }
+            Err(e) => log::error!("recorder failed to start: {e:#}"),
         }
 
         State::InGame(ActiveGame {
@@ -220,7 +223,7 @@ impl Watcher {
             if phase_ended { "phase change" } else { "game process gone" },
             game.record.events.len()
         );
-        if let Err(e) = self.recorder.stop() {
+        if let Err(e) = tokio::task::block_in_place(|| self.recorder.lock().unwrap().stop()) {
             log::error!("recorder failed to stop: {e:#}");
         }
         game.record.ended_at = Some(Utc::now());
@@ -281,7 +284,8 @@ impl Watcher {
         Status {
             client_connected: self.lcu.is_some(),
             phase: self.phase.clone(),
-            recording: self.recorder.is_recording(),
+            // Busy lock = a recording operation (e.g. test recording) is in progress.
+            recording: self.recorder.try_lock().map_or(true, |r| r.is_recording()),
             game_id: record.map(|r| r.id.clone()),
             champion: record.and_then(|r| r.champion.clone()),
             queue_id: record.and_then(|r| r.queue_id),
