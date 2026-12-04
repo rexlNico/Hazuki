@@ -8,6 +8,7 @@ use chrono::{DateTime, Local, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::clips::Clip;
 use crate::live::GameEvent;
 
 pub const RECORD_FILE: &str = "game.json";
@@ -40,6 +41,9 @@ pub struct GameRecord {
     pub live_snapshot: Option<Value>,
     /// LCU end-of-game stats block.
     pub eog_stats: Option<Value>,
+    /// Clips cut from this game (files in `clips/`).
+    #[serde(default)]
+    pub clips: Vec<Clip>,
 }
 
 impl GameRecord {
@@ -65,6 +69,7 @@ impl GameRecord {
             events: Vec::new(),
             live_snapshot: None,
             eog_stats: None,
+            clips: Vec::new(),
         }
     }
 

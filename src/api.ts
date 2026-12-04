@@ -30,6 +30,7 @@ export interface GameSummary {
   deaths: number | null;
   assists: number | null;
   highlightCount: number;
+  clipCount: number;
   hasVideo: boolean;
 }
 
@@ -53,6 +54,18 @@ export interface Highlight {
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export type Json = any;
 
+export type ClipKind = "auto" | "manual";
+export type AudioChoice = "all" | "game";
+
+export interface Clip {
+  file: string;
+  label: string;
+  kind: ClipKind;
+  start: number;
+  end: number;
+  createdAt: string;
+}
+
 export interface GameRecord {
   id: string;
   startedAt: string;
@@ -67,12 +80,14 @@ export interface GameRecord {
   events: GameEvent[];
   liveSnapshot: Json | null;
   eogStats: Json | null;
+  clips: Clip[];
 }
 
 export interface GameDetail {
   record: GameRecord;
   highlights: Highlight[];
   videoPath: string | null;
+  clipsDir: string;
 }
 
 export const getStatus = () => invoke<Status>("get_status");
@@ -81,11 +96,26 @@ export const getGame = (id: string) => invoke<GameDetail>("get_game", { id });
 export const recordingsRoot = () => invoke<string>("recordings_root");
 export const testRecording = () => invoke<string>("test_recording");
 export const videoSrc = (path: string) => convertFileSrc(path);
+export const clipSrc = (clipsDir: string, file: string) => convertFileSrc(`${clipsDir}/${file}`);
+
+export const generateClips = (id: string) => invoke<Clip[]>("generate_clips", { id });
+export const exportClip = (args: {
+  id: string;
+  start: number;
+  end: number;
+  audio: AudioChoice;
+  label: string;
+}) => invoke<Clip>("export_clip", args);
+export const deleteClip = (id: string, file: string) => invoke<void>("delete_clip", { id, file });
+export const openClip = (id: string, file: string) => invoke<void>("open_clip", { id, file });
+export const revealClip = (id: string, file = "") => invoke<void>("reveal_clip", { id, file });
 
 export const onStatus = (cb: (s: Status) => void): Promise<UnlistenFn> =>
   listen<Status>("hazuki://status", (e) => cb(e.payload));
 export const onGameEvent = (cb: (e: GameEvent) => void): Promise<UnlistenFn> =>
   listen<GameEvent>("hazuki://game-event", (e) => cb(e.payload));
+export const onClipsReady = (cb: (id: string) => void): Promise<UnlistenFn> =>
+  listen<string>("hazuki://clips-ready", (e) => cb(e.payload));
 export const onGameSaved = (cb: (id: string) => void): Promise<UnlistenFn> =>
   listen<string>("hazuki://game-saved", (e) => cb(e.payload));
 

@@ -1,3 +1,5 @@
+mod clips;
+mod ffmpeg;
 mod highlights;
 mod lcu;
 mod live;
@@ -18,6 +20,13 @@ use session::{GameRecord, RECORD_FILE};
 use watcher::{SharedStatus, Status, Watcher};
 
 struct RecordingsRoot(PathBuf);
+struct FfmpegState(Option<Arc<ffmpeg::Ffmpeg>>);
+
+impl FfmpegState {
+    fn get(&self) -> Result<Arc<ffmpeg::Ffmpeg>, String> {
+        self.0.clone().ok_or_else(|| "ffmpeg.exe is missing next to Hazuki".to_string())
+    }
+}
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -33,6 +42,7 @@ struct GameSummary {
     deaths: Option<i64>,
     assists: Option<i64>,
     highlight_count: usize,
+    clip_count: usize,
     has_video: bool,
 }
 
@@ -44,6 +54,7 @@ impl GameSummary {
             deaths: score("deaths"),
             assists: score("assists"),
             highlight_count: highlights::highlights(&r).len(),
+            clip_count: r.clips.len(),
             has_video: video_path(&r, root).is_some(),
             id: r.id,
             started_at: r.started_at,
@@ -63,6 +74,8 @@ struct GameDetail {
     highlights: Vec<highlights::Highlight>,
     /// Absolute path, for the webview's asset protocol.
     video_path: Option<String>,
+    /// Absolute folder holding this game's clip files.
+    clips_dir: String,
 }
 
 fn video_path(r: &GameRecord, root: &std::path::Path) -> Option<PathBuf> {
@@ -122,8 +135,89 @@ fn get_game(root: State<'_, RecordingsRoot>, id: String) -> Result<GameDetail, S
     Ok(GameDetail {
         highlights: highlights::highlights(&record),
         video_path: video_path(&record, &root.0).map(|p| p.display().to_string()),
+        clips_dir: clips::clips_dir(&root.0, &record.id).display().to_string(),
         record,
     })
+}
+
+/// Run blocking work off the async runtime, mapping errors to strings for the UI.
+async fn blocking<T: Send + 'static>(
+    f: impl FnOnce() -> anyhow::Result<T> + Send + 'static,
+) -> Result<T, String> {
+    tauri::async_runtime::spawn_blocking(f)
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| format!("{e:#}"))
+}
+
+/// (Re)create automatic highlight clips for a game.
+#[tauri::command]
+async fn generate_clips(
+    root: State<'_, RecordingsRoot>,
+    ffmpeg: State<'_, FfmpegState>,
+    id: String,
+) -> Result<Vec<clips::Clip>, String> {
+    if !valid_id(&id) {
+        return Err("invalid game id".into());
+    }
+    let (ffmpeg, root) = (ffmpeg.get()?, root.0.clone());
+    blocking(move || clips::generate_auto_clips(&ffmpeg, &root, &id)).await
+}
+
+#[tauri::command]
+async fn export_clip(
+    root: State<'_, RecordingsRoot>,
+    ffmpeg: State<'_, FfmpegState>,
+    id: String,
+    start: f64,
+    end: f64,
+    audio: ffmpeg::AudioChoice,
+    label: String,
+) -> Result<clips::Clip, String> {
+    if !valid_id(&id) {
+        return Err("invalid game id".into());
+    }
+    let (ffmpeg, root) = (ffmpeg.get()?, root.0.clone());
+    blocking(move || clips::export_clip(&ffmpeg, &root, &id, start, end, audio, &label)).await
+}
+
+#[tauri::command]
+async fn delete_clip(root: State<'_, RecordingsRoot>, id: String, file: String) -> Result<(), String> {
+    if !valid_id(&id) {
+        return Err("invalid game id".into());
+    }
+    let root = root.0.clone();
+    blocking(move || clips::delete_clip(&root, &id, &file)).await
+}
+
+/// Resolve a clip file, refusing anything outside the game's clip folder.
+fn clip_file(root: &std::path::Path, id: &str, file: &str) -> Result<PathBuf, String> {
+    if !valid_id(id) || file.contains(['/', '\\']) || file.contains("..") {
+        return Err("invalid clip".into());
+    }
+    let path = clips::clips_dir(root, id).join(file);
+    path.is_file().then_some(path).ok_or_else(|| "clip file not found".into())
+}
+
+/// Open a clip in the default video player.
+#[tauri::command]
+fn open_clip(root: State<'_, RecordingsRoot>, id: String, file: String) -> Result<(), String> {
+    let path = clip_file(&root.0, &id, &file)?;
+    tauri_plugin_opener::open_path(path, None::<&str>).map_err(|e| e.to_string())
+}
+
+/// Show a clip (or the game folder when `file` is empty) in Explorer.
+#[tauri::command]
+fn reveal_clip(root: State<'_, RecordingsRoot>, id: String, file: String) -> Result<(), String> {
+    let path = if file.is_empty() {
+        if !valid_id(&id) {
+            return Err("invalid game id".into());
+        }
+        root.0.join(&id)
+    } else {
+        clip_file(&root.0, &id, &file)?
+    };
+    tauri_plugin_opener::reveal_item_in_dir(path).map_err(|e| e.to_string())
 }
 
 /// Record 5 seconds into `<recordings>/_test` to verify capture and encoding work.
@@ -189,7 +283,12 @@ pub fn run() {
                 };
             let recorder: SharedRecorder = Arc::new(Mutex::new(recorder));
             app.manage(recorder.clone());
-            let watcher = Watcher::new(app.handle().clone(), recorder, root)?;
+            let ffmpeg = ffmpeg::Ffmpeg::locate().map(Arc::new);
+            if ffmpeg.is_none() {
+                log::error!("ffmpeg.exe not found next to the executable; clips are disabled");
+            }
+            app.manage(FfmpegState(ffmpeg.clone()));
+            let watcher = Watcher::new(app.handle().clone(), recorder, ffmpeg, root)?;
             tauri::async_runtime::spawn(watcher.run());
             Ok(())
         })
@@ -198,6 +297,11 @@ pub fn run() {
             recordings_root,
             list_games,
             get_game,
+            generate_clips,
+            export_clip,
+            delete_clip,
+            open_clip,
+            reveal_clip,
             test_recording
         ])
         .run(tauri::generate_context!())

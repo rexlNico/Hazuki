@@ -1,9 +1,18 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  clipSrc,
+  deleteClip,
+  exportClip,
   formatTime,
+  generateClips,
   getGame,
+  onClipsReady,
+  openClip,
   queueName,
+  revealClip,
   videoSrc,
+  type AudioChoice,
+  type Clip,
   type GameDetail,
   type Highlight,
   type Json,
@@ -18,13 +27,26 @@ const KIND_LABEL: Record<Moment["kind"], string> = {
   objective: "Objective",
 };
 
+interface Range {
+  start: number;
+  end: number;
+}
+
 export default function GameView({ id, onBack }: { id: string; onBack: () => void }) {
   const [detail, setDetail] = useState<GameDetail | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  useEffect(() => {
+  const reload = useCallback(() => {
     getGame(id).then(setDetail).catch((e) => setError(String(e)));
   }, [id]);
+
+  useEffect(() => {
+    reload();
+    const unlisten = onClipsReady((gameId) => gameId === id && reload());
+    return () => {
+      unlisten.then((fn) => fn());
+    };
+  }, [id, reload]);
 
   return (
     <main className="app">
@@ -33,9 +55,14 @@ export default function GameView({ id, onBack }: { id: string; onBack: () => voi
           ← Library
         </button>
         {detail && <GameTitle detail={detail} />}
+        {detail && (
+          <button className="btn ghost" onClick={() => revealClip(id)}>
+            Open folder
+          </button>
+        )}
       </header>
       {error && <p className="error">Could not load game: {error}</p>}
-      {detail && <GameBody detail={detail} />}
+      {detail && <GameBody detail={detail} reload={reload} />}
     </main>
   );
 }
@@ -54,21 +81,28 @@ function GameTitle({ detail: { record: r } }: { detail: GameDetail }) {
   );
 }
 
-function GameBody({ detail }: { detail: GameDetail }) {
+function GameBody({ detail, reload }: { detail: GameDetail; reload: () => void }) {
   const video = useRef<HTMLVideoElement>(null);
   const [duration, setDuration] = useState(0);
   const [time, setTime] = useState(0);
   const [highlightsOnly, setHighlightsOnly] = useState(false);
-  const { highlights } = detail;
+  const [playingClip, setPlayingClip] = useState<Clip | null>(null);
+  const [range, setRange] = useState<Range | null>(null);
+  const { highlights, record } = detail;
+  const gameId = record.id;
 
   const moments = useMemo(() => highlights.flatMap((h) => h.moments), [highlights]);
   const current = highlights.findIndex((h) => time >= h.start && time < h.end);
 
   const seek = (t: number) => {
-    if (video.current) {
-      video.current.currentTime = t;
-      video.current.play().catch(() => {});
-    }
+    setPlayingClip(null);
+    // Wait for the full recording to be loaded again if a clip was showing.
+    requestAnimationFrame(() => {
+      if (video.current) {
+        video.current.currentTime = t;
+        video.current.play().catch(() => {});
+      }
+    });
   };
 
   const jump = (dir: 1 | -1) => {
@@ -80,7 +114,7 @@ function GameBody({ detail }: { detail: GameDetail }) {
 
   const onTimeUpdate = () => {
     const v = video.current;
-    if (!v) return;
+    if (!v || playingClip) return;
     setTime(v.currentTime);
     if (!highlightsOnly || v.paused || highlights.length === 0) return;
     // Outside any highlight: skip ahead to the next one, or stop at the end.
@@ -91,56 +125,118 @@ function GameBody({ detail }: { detail: GameDetail }) {
     }
   };
 
+  const src = playingClip
+    ? clipSrc(detail.clipsDir, playingClip.file)
+    : detail.videoPath && videoSrc(detail.videoPath);
+
   return (
     <div className="game-layout">
       <section className="player-col">
-        {detail.videoPath ? (
+        {src ? (
           <video
+            key={src}
             ref={video}
             className="video"
-            src={videoSrc(detail.videoPath)}
+            src={src}
             controls
+            autoPlay={!!playingClip}
             preload="metadata"
-            onLoadedMetadata={(e) => setDuration(e.currentTarget.duration)}
+            onLoadedMetadata={(e) => !playingClip && setDuration(e.currentTarget.duration)}
             onTimeUpdate={onTimeUpdate}
           />
         ) : (
           <div className="video placeholder muted">No video was recorded for this game.</div>
         )}
 
-        {duration > 0 && (
-          <Timeline
-            duration={duration}
-            time={time}
-            highlights={highlights}
-            moments={moments}
-            onSeek={seek}
-          />
-        )}
-
-        {detail.videoPath && highlights.length > 0 && (
+        {playingClip ? (
           <div className="player-controls">
-            <button className="btn" onClick={() => jump(-1)}>
-              ‹ Previous
+            <span>
+              Playing clip: <strong>{playingClip.label}</strong>
+            </span>
+            <button className="btn" onClick={() => setPlayingClip(null)}>
+              Back to full game
             </button>
-            <button className="btn" onClick={() => jump(1)}>
-              Next highlight ›
-            </button>
-            <label className="toggle">
-              <input
-                type="checkbox"
-                checked={highlightsOnly}
-                onChange={(e) => setHighlightsOnly(e.target.checked)}
-              />
-              Play highlights only
-            </label>
           </div>
+        ) : (
+          <>
+            {duration > 0 && (
+              <Timeline
+                duration={duration}
+                time={time}
+                highlights={highlights}
+                moments={moments}
+                range={range}
+                onSeek={seek}
+              />
+            )}
+
+            {detail.videoPath && (
+              <div className="player-controls">
+                {highlights.length > 0 && (
+                  <>
+                    <button className="btn" onClick={() => jump(-1)}>
+                      ‹ Previous
+                    </button>
+                    <button className="btn" onClick={() => jump(1)}>
+                      Next highlight ›
+                    </button>
+                  </>
+                )}
+                {!range && (
+                  <button
+                    className="btn"
+                    onClick={() => setRange({ start: time, end: Math.min(duration, time + 30) })}
+                  >
+                    ✂ Create clip here
+                  </button>
+                )}
+                {highlights.length > 0 && (
+                  <label className="toggle">
+                    <input
+                      type="checkbox"
+                      checked={highlightsOnly}
+                      onChange={(e) => setHighlightsOnly(e.target.checked)}
+                    />
+                    Play highlights only
+                  </label>
+                )}
+              </div>
+            )}
+
+            {range && (
+              <ClipEditor
+                gameId={gameId}
+                range={range}
+                duration={duration}
+                time={time}
+                defaultLabel={highlights.find((h) => h.start === range.start)?.label ?? ""}
+                onChange={setRange}
+                onPreview={() => seek(range.start)}
+                onClose={() => setRange(null)}
+                onExported={reload}
+              />
+            )}
+          </>
         )}
 
-        <HighlightList highlights={highlights} current={current} onSeek={seek} canSeek={!!detail.videoPath} />
+        <HighlightList
+          highlights={highlights}
+          current={playingClip ? -1 : current}
+          canSeek={!!detail.videoPath}
+          onSeek={seek}
+          onEdit={(h) => setRange({ start: h.start, end: h.end })}
+        />
       </section>
 
-      <StatsPanel detail={detail} />
+      <aside className="stats-col">
+        <ClipList
+          detail={detail}
+          playing={playingClip}
+          onPlay={setPlayingClip}
+          reload={reload}
+        />
+        <StatsPanel detail={detail} />
+      </aside>
     </div>
   );
 }
@@ -150,10 +246,12 @@ function Timeline(props: {
   time: number;
   highlights: Highlight[];
   moments: Moment[];
+  range: Range | null;
   onSeek: (t: number) => void;
 }) {
-  const { duration, time, highlights, moments, onSeek } = props;
+  const { duration, time, highlights, moments, range, onSeek } = props;
   const pct = (t: number) => `${Math.min(100, Math.max(0, (t / duration) * 100))}%`;
+  const span = (r: Range) => ({ left: pct(r.start), width: `calc(${pct(r.end)} - ${pct(r.start)})` });
 
   const onClick = (e: React.MouseEvent<HTMLDivElement>) => {
     const rect = e.currentTarget.getBoundingClientRect();
@@ -163,12 +261,9 @@ function Timeline(props: {
   return (
     <div className="timeline" onClick={onClick} role="slider" aria-valuenow={time} aria-valuemax={duration}>
       {highlights.map((h, i) => (
-        <span
-          key={i}
-          className="segment"
-          style={{ left: pct(h.start), width: `calc(${pct(h.end)} - ${pct(h.start)})` }}
-        />
+        <span key={i} className="segment" style={span(h)} />
       ))}
+      {range && <span className="segment edit-range" style={span(range)} />}
       {moments.map((m, i) => (
         <button
           key={i}
@@ -187,13 +282,122 @@ function Timeline(props: {
   );
 }
 
+function ClipEditor(props: {
+  gameId: string;
+  range: Range;
+  duration: number;
+  time: number;
+  defaultLabel: string;
+  onChange: (r: Range) => void;
+  onPreview: () => void;
+  onClose: () => void;
+  onExported: () => void;
+}) {
+  const { gameId, range, duration, time, onChange, onPreview, onClose, onExported } = props;
+  const [label, setLabel] = useState(props.defaultLabel);
+  const [audio, setAudio] = useState<AudioChoice>("all");
+  const [state, setState] = useState<{ busy: boolean; message?: string; error?: boolean }>({ busy: false });
+
+  // Keep the label in sync when a different highlight is loaded into the editor.
+  useEffect(() => setLabel(props.defaultLabel), [props.defaultLabel]);
+
+  const length = range.end - range.start;
+  const valid = length >= 1;
+
+  const nudge = (key: keyof Range, delta: number) => {
+    const v = Math.min(duration, Math.max(0, range[key] + delta));
+    onChange({ ...range, [key]: v });
+  };
+
+  const run = async () => {
+    setState({ busy: true, message: "Exporting…" });
+    try {
+      const clip = await exportClip({ id: gameId, ...range, audio, label });
+      setState({ busy: false, message: `Saved “${clip.label}”` });
+      onExported();
+    } catch (e) {
+      setState({ busy: false, message: String(e), error: true });
+    }
+  };
+
+  return (
+    <section className="card editor">
+      <div className="card-head">
+        <h2>Clip editor</h2>
+        <button className="btn ghost" onClick={onClose}>
+          Close
+        </button>
+      </div>
+
+      <div className="editor-grid">
+        <span className="muted">Start</span>
+        <div className="editor-point">
+          <button className="btn ghost" onClick={() => nudge("start", -1)}>
+            −1s
+          </button>
+          <span className="num">{formatTime(range.start)}</span>
+          <button className="btn ghost" onClick={() => nudge("start", 1)}>
+            +1s
+          </button>
+          <button className="btn" onClick={() => onChange({ ...range, start: Math.min(time, range.end - 1) })}>
+            Set to playhead
+          </button>
+        </div>
+
+        <span className="muted">End</span>
+        <div className="editor-point">
+          <button className="btn ghost" onClick={() => nudge("end", -1)}>
+            −1s
+          </button>
+          <span className="num">{formatTime(range.end)}</span>
+          <button className="btn ghost" onClick={() => nudge("end", 1)}>
+            +1s
+          </button>
+          <button className="btn" onClick={() => onChange({ ...range, end: Math.max(time, range.start + 1) })}>
+            Set to playhead
+          </button>
+        </div>
+
+        <span className="muted">Name</span>
+        <input
+          className="input"
+          value={label}
+          placeholder="Clip"
+          maxLength={60}
+          onChange={(e) => setLabel(e.target.value)}
+        />
+
+        <span className="muted">Audio</span>
+        <select value={audio} onChange={(e) => setAudio(e.target.value as AudioChoice)}>
+          <option value="all">Everything (game + mic + Discord)</option>
+          <option value="game">Game sound only</option>
+        </select>
+      </div>
+
+      <div className="player-controls">
+        <span className="muted num">{valid ? `${length.toFixed(1)}s` : "End must be after start"}</span>
+        <button className="btn ghost" onClick={onPreview}>
+          ▶ Preview
+        </button>
+        <button className="btn" onClick={run} disabled={!valid || state.busy}>
+          {state.busy ? "Exporting…" : "Export MP4"}
+        </button>
+        {state.message && !state.busy && (
+          <span className={state.error ? "error small" : "muted small"}>{state.message}</span>
+        )}
+      </div>
+    </section>
+  );
+}
+
 function HighlightList(props: {
   highlights: Highlight[];
   current: number;
   canSeek: boolean;
   onSeek: (t: number) => void;
+  onEdit: (h: Highlight) => void;
 }) {
-  const { highlights, current, canSeek, onSeek } = props;
+  const { highlights, current, canSeek, onSeek, onEdit } = props;
   if (highlights.length === 0) {
     return <p className="muted card">No highlights in this game.</p>;
   }
@@ -202,12 +406,8 @@ function HighlightList(props: {
       <h2>Highlights</h2>
       <ul className="highlights">
         {highlights.map((h, i) => (
-          <li key={i}>
-            <button
-              className={`highlight-row ${i === current ? "active" : ""}`}
-              onClick={() => onSeek(h.start)}
-              disabled={!canSeek}
-            >
+          <li key={i} className={`highlight-row ${i === current ? "active" : ""}`}>
+            <button className="highlight-main" onClick={() => onSeek(h.start)} disabled={!canSeek}>
               <span className="time">{formatTime(h.moments[0].gameTime)}</span>
               <span className="highlight-label">{h.label}</span>
               <span className="kinds">
@@ -219,9 +419,102 @@ function HighlightList(props: {
               </span>
               <span className="muted num">{Math.round(h.end - h.start)}s</span>
             </button>
+            {canSeek && (
+              <button className="icon-btn" title="Edit as clip" onClick={() => onEdit(h)}>
+                ✂
+              </button>
+            )}
           </li>
         ))}
       </ul>
+    </section>
+  );
+}
+
+function ClipList(props: {
+  detail: GameDetail;
+  playing: Clip | null;
+  onPlay: (c: Clip | null) => void;
+  reload: () => void;
+}) {
+  const { detail, playing, onPlay, reload } = props;
+  const { record, highlights } = detail;
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const clips = [...record.clips].sort((a, b) => a.start - b.start);
+  const hasAuto = clips.some((c) => c.kind === "auto");
+
+  const act = async (fn: () => Promise<unknown>) => {
+    setError(null);
+    try {
+      await fn();
+    } catch (e) {
+      setError(String(e));
+    }
+  };
+
+  const generate = () =>
+    act(async () => {
+      setBusy(true);
+      try {
+        await generateClips(record.id);
+        reload();
+      } finally {
+        setBusy(false);
+      }
+    });
+
+  const remove = (c: Clip) =>
+    act(async () => {
+      if (!confirm(`Delete clip “${c.label}”? This removes the file.`)) return;
+      if (playing?.file === c.file) onPlay(null);
+      await deleteClip(record.id, c.file);
+      reload();
+    });
+
+  return (
+    <section className="card">
+      <div className="card-head">
+        <h2>Clips</h2>
+        {detail.videoPath && highlights.length > 0 && (
+          <button className="btn ghost" onClick={generate} disabled={busy}>
+            {busy ? "Cutting…" : hasAuto ? "Recreate" : "Create from highlights"}
+          </button>
+        )}
+      </div>
+      {clips.length === 0 ? (
+        <p className="muted small">
+          {detail.videoPath
+            ? "No clips yet. Highlight clips are created automatically after each game."
+            : "No recording to cut clips from."}
+        </p>
+      ) : (
+        <ul className="clip-list">
+          {clips.map((c) => (
+            <li key={c.file} className={playing?.file === c.file ? "active" : ""}>
+              <button className="clip-main" onClick={() => onPlay(c)} title="Play in Hazuki">
+                <span className="clip-label">{c.label}</span>
+                <span className="muted small">
+                  {c.kind === "auto" ? "Auto" : "Edited"} · {Math.round(c.end - c.start)}s
+                </span>
+              </button>
+              <span className="clip-actions">
+                <button className="icon-btn" title="Open in video player" onClick={() => act(() => openClip(record.id, c.file))}>
+                  ↗
+                </button>
+                <button className="icon-btn" title="Show in folder" onClick={() => act(() => revealClip(record.id, c.file))}>
+                  📁
+                </button>
+                <button className="icon-btn danger" title="Delete clip" onClick={() => remove(c)}>
+                  ✕
+                </button>
+              </span>
+            </li>
+          ))}
+        </ul>
+      )}
+      {error && <p className="error small">{error}</p>}
     </section>
   );
 }
@@ -254,7 +547,7 @@ function StatsPanel({ detail: { record: r } }: { detail: GameDetail }) {
   const spells = me?.summonerSpells;
 
   return (
-    <aside className="stats-col">
+    <>
       <section className="card">
         <h2>Stats</h2>
         <dl className="stats">
@@ -308,6 +601,6 @@ function StatsPanel({ detail: { record: r } }: { detail: GameDetail }) {
           </dl>
         </section>
       )}
-    </aside>
+    </>
   );
 }

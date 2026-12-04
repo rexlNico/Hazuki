@@ -11,6 +11,10 @@ use chrono::Utc;
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
 
+use std::sync::Arc;
+
+use crate::clips;
+use crate::ffmpeg::Ffmpeg;
 use crate::lcu::{self, LcuClient};
 use crate::live::{GameEvent, LiveClient};
 use crate::recorder::SharedRecorder;
@@ -27,6 +31,7 @@ const EOG_TIMEOUT: Duration = Duration::from_secs(90);
 pub const EVT_STATUS: &str = "hazuki://status";
 pub const EVT_GAME_EVENT: &str = "hazuki://game-event";
 pub const EVT_GAME_SAVED: &str = "hazuki://game-saved";
+pub const EVT_CLIPS_READY: &str = "hazuki://clips-ready";
 
 const IN_GAME_PHASES: &[&str] = &["GameStart", "InProgress", "Reconnect"];
 
@@ -64,6 +69,7 @@ enum State {
 pub struct Watcher {
     app: AppHandle,
     recorder: SharedRecorder,
+    ffmpeg: Option<Arc<Ffmpeg>>,
     recordings_root: PathBuf,
     lcu: Option<LcuClient>,
     last_discover: Option<Instant>,
@@ -74,10 +80,16 @@ pub struct Watcher {
 }
 
 impl Watcher {
-    pub fn new(app: AppHandle, recorder: SharedRecorder, recordings_root: PathBuf) -> anyhow::Result<Self> {
+    pub fn new(
+        app: AppHandle,
+        recorder: SharedRecorder,
+        ffmpeg: Option<Arc<Ffmpeg>>,
+        recordings_root: PathBuf,
+    ) -> anyhow::Result<Self> {
         Ok(Self {
             app,
             recorder,
+            ffmpeg,
             recordings_root,
             lcu: None,
             last_discover: None,
@@ -258,10 +270,28 @@ impl Watcher {
             Ok(path) => {
                 log::info!("game saved: {}", path.display());
                 let _ = self.app.emit(EVT_GAME_SAVED, &wait.record.id);
+                self.spawn_auto_clips(&wait.record);
             }
             Err(e) => log::error!("failed to save game record: {e:#}"),
         }
         State::Idle
+    }
+
+    /// Cut highlight clips in the background once the game is saved.
+    fn spawn_auto_clips(&self, record: &GameRecord) {
+        let Some(ffmpeg) = self.ffmpeg.clone() else { return };
+        if record.video_file.is_none() {
+            return;
+        }
+        let (app, root, id) = (self.app.clone(), self.recordings_root.clone(), record.id.clone());
+        tauri::async_runtime::spawn_blocking(move || {
+            match clips::generate_auto_clips(&ffmpeg, &root, &id) {
+                Ok(_) => {
+                    let _ = app.emit(EVT_CLIPS_READY, &id);
+                }
+                Err(e) => log::warn!("auto clips for {id} failed: {e:#}"),
+            }
+        });
     }
 
     fn merge_events(&self, record: &mut GameRecord, events: Vec<GameEvent>) {
