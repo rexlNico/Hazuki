@@ -19,11 +19,11 @@ The first build downloads the OBS runtime (`src-tauri/obs-build/`) and a pinned,
 
 ## Releases and auto-update
 
-Installed copies check `https://github.com/rexlNico/hazuki/releases/latest/download/latest.json` for updates. Update bundles are signed, and the app only installs updates signed with the matching key.
+Installed copies check `https://github.com/rexlNico/Hazuki/releases/latest/download/latest.json` for updates. Update bundles are signed, and the app only installs updates signed with the matching key.
 
 ### One-time setup
 
-1. Create the GitHub repository `rexlNico/hazuki` and push this code.
+1. Create the GitHub repository `rexlNico/Hazuki` and push this code.
 2. Add two repository secrets (Settings → Secrets and variables → Actions):
    - `TAURI_SIGNING_PRIVATE_KEY`: the contents of `%USERPROFILE%\.tauri\hazuki.key`
    - `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`: leave it empty. The key was generated without a password.

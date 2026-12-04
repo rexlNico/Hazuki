@@ -315,30 +315,6 @@ fn reveal_clip(root: State<'_, RecordingsRoot>, id: String, file: String) -> Res
     tauri_plugin_opener::reveal_item_in_dir(path).map_err(|e| e.to_string())
 }
 
-/// Record 5 seconds into `<recordings>/_test` to verify capture and encoding work.
-/// Returns the video path.
-#[tauri::command]
-async fn test_recording(
-    recorder: State<'_, SharedRecorder>,
-    root: State<'_, RecordingsRoot>,
-) -> Result<String, String> {
-    let recorder = recorder.inner().clone();
-    let dir = root.path().join("_test");
-    tauri::async_runtime::spawn_blocking(move || {
-        let mut rec = recorder.lock().unwrap();
-        if rec.is_recording() {
-            return Err("a game is being recorded right now".to_string());
-        }
-        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-        let path = rec.start(&dir).map_err(|e| format!("{e:#}"))?;
-        std::thread::sleep(Duration::from_secs(5));
-        rec.stop().map_err(|e| format!("{e:#}"))?;
-        Ok(path.display().to_string())
-    })
-    .await
-    .map_err(|e| e.to_string())?
-}
-
 /// Headless check used by `hazuki.exe --test-recording [dir]`: records 5 seconds
 /// with the real OBS pipeline, prints the file path and exits.
 pub fn self_test(dir: Option<PathBuf>) -> anyhow::Result<PathBuf> {
@@ -450,8 +426,7 @@ pub fn run() {
             storage_usage,
             set_favorite,
             delete_recording,
-            delete_game,
-            test_recording
+            delete_game
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

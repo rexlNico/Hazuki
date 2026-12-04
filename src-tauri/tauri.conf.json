@@ -55,7 +55,7 @@
     "updater": {
       "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDA4RjlEOTNGQTNCQ0I5RTYKUldUbXVieWpQOW41Q0xySDN5UUxva3RqTnlKbzdJdDd6WlNYaFVHYk5jSG1UYm02WDR4RmlzbXkK",
       "endpoints": [
-        "https://github.com/rexlNico/hazuki/releases/latest/download/latest.json"
+        "https://github.com/rexlNico/Hazuki/releases/latest/download/latest.json"
       ],
       "windows": {
         "installMode": "passive"

@@ -83,12 +83,6 @@ button {
   background: var(--surface-2);
 }
 
-.banner {
-  max-width: 1400px;
-  margin: 12px auto 0;
-  padding: 0 24px;
-  cursor: pointer;
-}
 
 .app {
   max-width: 1400px;

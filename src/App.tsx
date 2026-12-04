@@ -3,7 +3,7 @@ import Library from "./components/Library";
 import GameView from "./components/GameView";
 import SettingsPage from "./components/SettingsPage";
 import { UpdateBanner } from "./components/Updates";
-import { getStatus, onStatus, testRecording, type Status } from "./api";
+import { getStatus, onStatus, type Status } from "./api";
 import "./App.css";
 
 type Page = { name: "library" } | { name: "game"; id: string } | { name: "settings" };
@@ -11,7 +11,6 @@ type Page = { name: "library" } | { name: "game"; id: string } | { name: "settin
 export default function App() {
   const [page, setPage] = useState<Page>({ name: "library" });
   const [status, setStatus] = useState<Status | null>(null);
-  const [testState, setTestState] = useState<string | null>(null);
 
   useEffect(() => {
     getStatus().then(setStatus);
@@ -21,14 +20,6 @@ export default function App() {
     };
   }, []);
 
-  const runTest = async () => {
-    setTestState("Recording 5 seconds…");
-    try {
-      setTestState(`Test recording saved: ${await testRecording()}`);
-    } catch (e) {
-      setTestState(`Test recording failed: ${e}`);
-    }
-  };
 
   return (
     <div className="shell">
@@ -52,19 +43,11 @@ export default function App() {
           </span>
           {status?.phase && status.phase !== "None" && <span className="pill">{status.phase}</span>}
           {status?.recording && <span className="pill rec">● REC</span>}
-          <button className="btn" onClick={runTest} disabled={status?.recording}>
-            Test recording
-          </button>
         </div>
       </nav>
 
       <UpdateBanner recording={!!status?.recording} />
 
-      {testState && (
-        <p className="muted small banner" onClick={() => setTestState(null)} title="Dismiss">
-          {testState}
-        </p>
-      )}
 
       {page.name === "library" && (
         <Library status={status} onOpen={(id) => setPage({ name: "game", id })} />
