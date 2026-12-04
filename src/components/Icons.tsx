@@ -40,7 +40,7 @@ export function MomentIcon({ icon, size = 12 }: { icon: Moment["icon"]; size?: n
 }
 
 const CLIP_ICONS: Record<ClipKind, [LucideIcon, string]> = {
-  auto: [Sparkles, "Automatic highlight clip"],
+  auto: [Sparkles, "Cut from a highlight"],
   manual: [Scissors, "Exported from the clip editor"],
   hotkey: [Keyboard, "Saved with the clip hotkey"],
 };

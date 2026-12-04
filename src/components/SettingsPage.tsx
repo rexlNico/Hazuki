@@ -190,19 +190,6 @@ export default function SettingsPage({ recording }: { recording: boolean }) {
         </div>
       </section>
 
-      <section className="card">
-        <h2>Clips</h2>
-        <div className="checks">
-          <label>
-            <input
-              type="checkbox"
-              checked={draft.autoClips}
-              onChange={(e) => update((s) => ({ ...s, autoClips: e.target.checked }))}
-            />
-            Automatically cut highlight clips after each game
-          </label>
-        </div>
-      </section>
 
       <section className="card">
         <h2>Clip hotkey</h2>

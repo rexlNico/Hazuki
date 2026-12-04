@@ -29,13 +29,15 @@ Fallback if libobs proves a blocker: bundled FFmpeg (ddagrab + WASAPI).
 
 ## Highlights
 
-Auto clips with configurable pre/post padding for:
+Detected for every game and shown on the timeline:
 - Kills & multikills
 - Deaths
-- Objectives (dragon, baron, herald, towers, inhibitors)
+- Objectives (dragon, baron, herald, voidgrubs, atakhan, towers, inhibitors)
 - Assists / teamfights (merged when events are close together)
 
-Manual clip hotkey: save the last N seconds as a clip (replay buffer).
+Highlight clips are cut only on request ("Create from highlights" in the game view), not automatically.
+
+Clip hotkey: bookmarks the moment during a game; the last N seconds are cut into a clip when the game ends.
 
 ## Library & viewer
 

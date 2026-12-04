@@ -113,7 +113,6 @@ export interface Settings {
     other: boolean;
   };
   storage: { maxRecordingsGb: number };
-  autoClips: boolean;
   hotkey: { enabled: boolean; shortcut: string; seconds: number };
   notifications: boolean;
   launchAtStartup: boolean;

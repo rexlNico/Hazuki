@@ -352,26 +352,25 @@ impl Watcher {
             Some("Lose") => format!("Defeat saved{}", champ_suffix(record)),
             _ => format!("Game saved{}", champ_suffix(record)),
         };
+        let highlight_count = crate::highlights::highlights(record).len();
         tauri::async_runtime::spawn_blocking(move || {
-            let mut made = 0;
+            // Highlight clips are only cut on request (button in the game view);
+            // hotkey clips were explicitly asked for during the game.
+            let mut hotkey_clips = 0;
             if let Some(ffmpeg) = &ffmpeg {
-                if config.auto_clips {
-                    match clips::generate_auto_clips(ffmpeg, &root, &id) {
-                        Ok(c) => made += c.len(),
-                        Err(e) => log::warn!("auto clips for {id} failed: {e:#}"),
-                    }
-                }
                 match clips::generate_hotkey_clips(ffmpeg, &root, &id, config.hotkey.seconds) {
-                    Ok(n) => made += n,
+                    Ok(n) => hotkey_clips = n,
                     Err(e) => log::warn!("hotkey clips for {id} failed: {e:#}"),
                 }
-                let _ = app.emit(EVT_CLIPS_READY, &id);
+                if hotkey_clips > 0 {
+                    let _ = app.emit(EVT_CLIPS_READY, &id);
+                }
             }
-            let body = match made {
-                0 => "No clips this game.".to_string(),
-                1 => "1 clip ready.".to_string(),
-                n => format!("{n} clips ready."),
-            };
+            let plural = |n: usize, word: &str| format!("{n} {word}{}", if n == 1 { "" } else { "s" });
+            let mut body = plural(highlight_count, "highlight");
+            if hotkey_clips > 0 {
+                body += &format!(" · {}", plural(hotkey_clips, "hotkey clip"));
+            }
             desktop::notify(&app, &config, &title, &body);
             match storage::enforce_cap(&root, config.storage.cap_bytes()) {
                 Ok(removed) if !removed.is_empty() => {

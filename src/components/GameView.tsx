@@ -554,7 +554,7 @@ function ClipList(props: {
       {clips.length === 0 ? (
         <p className="muted small">
           {detail.videoPath
-            ? "No clips yet. Highlight clips are created automatically after each game."
+            ? "No clips yet. Cut your highlights into clips with the button above, or make your own with ✂."
             : "No recording to cut clips from."}
         </p>
       ) : (
@@ -565,7 +565,7 @@ function ClipList(props: {
               <button className="clip-main" onClick={() => onPlay(c)} title="Play in Hazuki">
                 <span className="clip-label">{c.label}</span>
                 <span className="muted small">
-                  {c.kind === "auto" ? "Auto" : c.kind === "hotkey" ? "Hotkey" : "Edited"} · {Math.round(c.end - c.start)}s
+                  {c.kind === "auto" ? "Highlight" : c.kind === "hotkey" ? "Hotkey" : "Edited"} · {Math.round(c.end - c.start)}s
                 </span>
               </button>
               <span className="clip-actions">

@@ -157,7 +157,6 @@ pub struct Settings {
     pub audio: AudioSettings,
     pub modes: ModeSettings,
     pub storage: StorageSettings,
-    pub auto_clips: bool,
     pub hotkey: HotkeySettings,
     pub notifications: bool,
     pub launch_at_startup: bool,
@@ -171,7 +170,6 @@ impl Default for Settings {
             audio: AudioSettings::default(),
             modes: ModeSettings::default(),
             storage: StorageSettings::default(),
-            auto_clips: true,
             hotkey: HotkeySettings::default(),
             notifications: true,
             launch_at_startup: false,
@@ -282,10 +280,10 @@ mod tests {
 
     #[test]
     fn partial_settings_file_fills_defaults() {
+        // Unknown keys (e.g. the removed `autoClips`) are ignored.
         let s: Settings = serde_json::from_str(r#"{"video": {"fps": 30}, "autoClips": false}"#).unwrap();
         assert_eq!(s.video.fps, 30);
         assert_eq!(s.video.width, 1920);
-        assert!(!s.auto_clips);
         assert!(s.modes.ranked);
     }
 
