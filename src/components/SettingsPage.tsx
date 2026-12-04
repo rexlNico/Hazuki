@@ -204,6 +204,78 @@ export default function SettingsPage() {
       </section>
 
       <section className="card">
+        <h2>Clip hotkey</h2>
+        <p className="muted small">
+          Press the hotkey during a game to keep the moment. The clip is cut from the recording when the game ends,
+          so it costs no performance while playing.
+        </p>
+        <div className="form">
+          <label htmlFor="hk-on">Enabled</label>
+          <div className="checks">
+            <label>
+              <input
+                id="hk-on"
+                type="checkbox"
+                checked={draft.hotkey.enabled}
+                onChange={(e) => update((s) => ({ ...s, hotkey: { ...s.hotkey, enabled: e.target.checked } }))}
+              />
+              Use a global hotkey
+            </label>
+          </div>
+
+          <label>Hotkey</label>
+          <HotkeyInput
+            value={draft.hotkey.shortcut}
+            disabled={!draft.hotkey.enabled}
+            onChange={(shortcut) => update((s) => ({ ...s, hotkey: { ...s.hotkey, shortcut } }))}
+          />
+
+          <label htmlFor="hk-len">Clip length</label>
+          <div className="inline">
+            <input
+              id="hk-len"
+              type="range"
+              min={10}
+              max={120}
+              step={5}
+              value={draft.hotkey.seconds}
+              disabled={!draft.hotkey.enabled}
+              onChange={(e) =>
+                update((s) => ({ ...s, hotkey: { ...s.hotkey, seconds: Number(e.target.value) } }))
+              }
+            />
+            <span className="num">last {draft.hotkey.seconds}s</span>
+          </div>
+        </div>
+      </section>
+
+      <section className="card">
+        <h2>App</h2>
+        <div className="checks">
+          <label>
+            <input
+              type="checkbox"
+              checked={draft.launchAtStartup}
+              onChange={(e) => update((s) => ({ ...s, launchAtStartup: e.target.checked }))}
+            />
+            Launch with Windows (starts in the tray)
+          </label>
+          <label>
+            <input
+              type="checkbox"
+              checked={draft.notifications}
+              onChange={(e) => update((s) => ({ ...s, notifications: e.target.checked }))}
+            />
+            Show notifications (recording started, game saved, clip saved)
+          </label>
+        </div>
+        <p className="muted small">
+          Closing the window keeps Hazuki running in the tray so games are still recorded. Use “Quit Hazuki” in the
+          tray menu to exit.
+        </p>
+      </section>
+
+      <section className="card">
         <h2>Storage</h2>
         <div className="form">
           <label>Recordings folder</label>
@@ -282,6 +354,58 @@ function UsageBar({ usage, capBytes }: { usage: StorageUsage; capBytes: number |
   return (
     <div className="usage-bar" title={`${pct.toFixed(0)}% of limit used`}>
       <span style={{ width: `${pct}%` }} className={pct > 90 ? "full" : ""} />
+    </div>
+  );
+}
+
+const MODIFIERS: Record<string, string> = {
+  Control: "Ctrl",
+  Shift: "Shift",
+  Alt: "Alt",
+  Meta: "Super",
+};
+
+/** `KeyC` → `C`, `Digit1` → `1`, for display only. */
+const prettyKey = (part: string) => part.replace(/^Key/, "").replace(/^Digit/, "");
+const prettyShortcut = (s: string) => s.split("+").map(prettyKey).join(" + ");
+
+/** Click, then press a key combination (with at least one modifier, or an F-key). */
+function HotkeyInput(props: { value: string; disabled?: boolean; onChange: (v: string) => void }) {
+  const [listening, setListening] = useState(false);
+  const [hint, setHint] = useState<string | null>(null);
+
+  const onKeyDown = (e: React.KeyboardEvent) => {
+    e.preventDefault();
+    if (e.key === "Escape") {
+      setListening(false);
+      return;
+    }
+    if (e.key in MODIFIERS) return; // wait for the actual key
+    const mods = [e.ctrlKey && "Ctrl", e.shiftKey && "Shift", e.altKey && "Alt", e.metaKey && "Super"].filter(
+      Boolean,
+    ) as string[];
+    const isFKey = /^F\d{1,2}$/.test(e.code);
+    if (mods.length === 0 && !isFKey) {
+      setHint("Use a modifier (Ctrl/Alt/Shift) or an F-key, so it doesn't fire while typing in game.");
+      return;
+    }
+    props.onChange([...mods, e.code].join("+"));
+    setHint(null);
+    setListening(false);
+  };
+
+  return (
+    <div className="inline">
+      <button
+        className={`btn ghost hotkey ${listening ? "listening" : ""}`}
+        disabled={props.disabled}
+        onClick={() => setListening(true)}
+        onKeyDown={listening ? onKeyDown : undefined}
+        onBlur={() => setListening(false)}
+      >
+        {listening ? "Press a key combination…" : prettyShortcut(props.value)}
+      </button>
+      {hint && <span className="muted small">{hint}</span>}
     </div>
   );
 }

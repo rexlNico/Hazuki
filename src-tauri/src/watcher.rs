@@ -14,6 +14,7 @@ use tauri::{AppHandle, Emitter, Manager};
 use std::sync::Arc;
 
 use crate::clips;
+use crate::desktop::{self, WatcherCommand};
 use crate::ffmpeg::Ffmpeg;
 use crate::lcu::{self, LcuClient};
 use crate::live::{GameEvent, LiveClient};
@@ -79,6 +80,7 @@ pub struct Watcher {
     recorder: SharedRecorder,
     ffmpeg: Option<Arc<Ffmpeg>>,
     settings: Arc<SettingsStore>,
+    commands: tokio::sync::mpsc::UnboundedReceiver<WatcherCommand>,
     lcu: Option<LcuClient>,
     last_discover: Option<Instant>,
     live: LiveClient,
@@ -93,12 +95,14 @@ impl Watcher {
         recorder: SharedRecorder,
         ffmpeg: Option<Arc<Ffmpeg>>,
         settings: Arc<SettingsStore>,
+        commands: tokio::sync::mpsc::UnboundedReceiver<WatcherCommand>,
     ) -> anyhow::Result<Self> {
         Ok(Self {
             app,
             recorder,
             ffmpeg,
             settings,
+            commands,
             lcu: None,
             last_discover: None,
             live: LiveClient::new()?,
@@ -120,6 +124,7 @@ impl Watcher {
     }
 
     async fn tick(&mut self) {
+        self.handle_commands();
         self.refresh_phase().await;
 
         let state = std::mem::replace(&mut self.state, State::Idle);
@@ -130,6 +135,37 @@ impl Watcher {
             State::InGame(game) => self.on_in_game(game).await,
             State::AwaitingStats(wait) => self.on_awaiting_stats(wait).await,
         };
+    }
+
+    fn handle_commands(&mut self) {
+        while let Ok(cmd) = self.commands.try_recv() {
+            match cmd {
+                WatcherCommand::Bookmark(at) => self.bookmark(at),
+            }
+        }
+    }
+
+    fn bookmark(&mut self, at: Instant) {
+        let settings = self.settings.get();
+        match &mut self.state {
+            State::InGame(game) if game.record.video_file.is_some() => {
+                let t = at.saturating_duration_since(game.recording_started).as_secs_f64();
+                game.record.bookmarks.push(t);
+                log::info!("clip hotkey at {t:.1}s");
+                desktop::notify(
+                    &self.app,
+                    &settings,
+                    "Clip saved",
+                    &format!("The last {}s will be cut when the game ends.", settings.hotkey.seconds),
+                );
+            }
+            _ => desktop::notify(
+                &self.app,
+                &settings,
+                "Not recording",
+                "The clip hotkey works while a game is being recorded.",
+            ),
+        }
     }
 
     async fn refresh_phase(&mut self) {
@@ -201,8 +237,17 @@ impl Watcher {
         match tokio::task::block_in_place(|| self.recorder.lock().unwrap().start(&dir)) {
             Ok(video) => {
                 record.video_file = video.file_name().map(|n| n.to_string_lossy().into_owned());
+                desktop::notify(&self.app, &self.settings.get(), "Recording started", &format!("{mode:?} game"));
             }
-            Err(e) => log::error!("recorder failed to start: {e:#}"),
+            Err(e) => {
+                log::error!("recorder failed to start: {e:#}");
+                desktop::notify(
+                    &self.app,
+                    &self.settings.get(),
+                    "Recording failed",
+                    "The game is tracked without video. Check the log for details.",
+                );
+            }
         }
 
         State::InGame(ActiveGame {
@@ -300,17 +345,34 @@ impl Watcher {
     /// cap (clips first, since they need the full recording).
     fn spawn_post_processing(&self, record: &GameRecord, root: PathBuf) {
         let config = self.settings.get();
-        let ffmpeg = self.ffmpeg.clone().filter(|_| config.auto_clips && record.video_file.is_some());
+        let ffmpeg = self.ffmpeg.clone().filter(|_| record.video_file.is_some());
         let (app, id) = (self.app.clone(), record.id.clone());
+        let title = match record.result.as_deref() {
+            Some("Win") => format!("Victory saved{}", champ_suffix(record)),
+            Some("Lose") => format!("Defeat saved{}", champ_suffix(record)),
+            _ => format!("Game saved{}", champ_suffix(record)),
+        };
         tauri::async_runtime::spawn_blocking(move || {
-            if let Some(ffmpeg) = ffmpeg {
-                match clips::generate_auto_clips(&ffmpeg, &root, &id) {
-                    Ok(_) => {
-                        let _ = app.emit(EVT_CLIPS_READY, &id);
+            let mut made = 0;
+            if let Some(ffmpeg) = &ffmpeg {
+                if config.auto_clips {
+                    match clips::generate_auto_clips(ffmpeg, &root, &id) {
+                        Ok(c) => made += c.len(),
+                        Err(e) => log::warn!("auto clips for {id} failed: {e:#}"),
                     }
-                    Err(e) => log::warn!("auto clips for {id} failed: {e:#}"),
                 }
+                match clips::generate_hotkey_clips(ffmpeg, &root, &id, config.hotkey.seconds) {
+                    Ok(n) => made += n,
+                    Err(e) => log::warn!("hotkey clips for {id} failed: {e:#}"),
+                }
+                let _ = app.emit(EVT_CLIPS_READY, &id);
             }
+            let body = match made {
+                0 => "No clips this game.".to_string(),
+                1 => "1 clip ready.".to_string(),
+                n => format!("{n} clips ready."),
+            };
+            desktop::notify(&app, &config, &title, &body);
             match storage::enforce_cap(&root, config.storage.cap_bytes()) {
                 Ok(removed) if !removed.is_empty() => {
                     let _ = app.emit(EVT_STORAGE_CHANGED, &removed);
@@ -353,6 +415,7 @@ impl Watcher {
     fn publish_status(&mut self) {
         let status = self.status();
         if self.last_status.as_ref() != Some(&status) {
+            desktop::update_tray(&self.app, &status);
             let _ = self.app.emit(EVT_STATUS, &status);
             if let Some(state) = self.app.try_state::<SharedStatus>() {
                 *state.0.lock().unwrap() = status.clone();
@@ -360,6 +423,10 @@ impl Watcher {
             self.last_status = Some(status);
         }
     }
+}
+
+fn champ_suffix(record: &GameRecord) -> String {
+    record.champion.as_deref().map(|c| format!(" ({c})")).unwrap_or_default()
 }
 
 /// Latest status, readable by the frontend on startup via the `get_status` command.

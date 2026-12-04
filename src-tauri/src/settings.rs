@@ -135,6 +135,22 @@ impl StorageSettings {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
+pub struct HotkeySettings {
+    pub enabled: bool,
+    /// e.g. `Alt+F8`.
+    pub shortcut: String,
+    /// How many seconds before the key press to keep.
+    pub seconds: u32,
+}
+
+impl Default for HotkeySettings {
+    fn default() -> Self {
+        Self { enabled: true, shortcut: "Alt+F8".into(), seconds: 30 }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
 pub struct Settings {
     pub recordings_dir: PathBuf,
     pub video: VideoSettings,
@@ -142,6 +158,9 @@ pub struct Settings {
     pub modes: ModeSettings,
     pub storage: StorageSettings,
     pub auto_clips: bool,
+    pub hotkey: HotkeySettings,
+    pub notifications: bool,
+    pub launch_at_startup: bool,
 }
 
 impl Default for Settings {
@@ -153,6 +172,9 @@ impl Default for Settings {
             modes: ModeSettings::default(),
             storage: StorageSettings::default(),
             auto_clips: true,
+            hotkey: HotkeySettings::default(),
+            notifications: true,
+            launch_at_startup: false,
         }
     }
 }
@@ -171,6 +193,12 @@ impl Settings {
         }
         if self.storage.max_recordings_gb < 0.0 || !self.storage.max_recordings_gb.is_finite() {
             bail!("storage limit must be 0 (unlimited) or more");
+        }
+        if self.hotkey.enabled {
+            crate::desktop::parse_shortcut(&self.hotkey.shortcut)?;
+        }
+        if !(5..=300).contains(&self.hotkey.seconds) {
+            bail!("hotkey clip length must be 5–300 seconds");
         }
         if !self.recordings_dir.is_absolute() {
             bail!("recordings folder must be an absolute path");

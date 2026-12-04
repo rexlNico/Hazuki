@@ -56,7 +56,7 @@ export interface Highlight {
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export type Json = any;
 
-export type ClipKind = "auto" | "manual";
+export type ClipKind = "auto" | "manual" | "hotkey";
 export type AudioChoice = "all" | "game";
 
 export interface Clip {
@@ -110,6 +110,9 @@ export interface Settings {
   };
   storage: { maxRecordingsGb: number };
   autoClips: boolean;
+  hotkey: { enabled: boolean; shortcut: string; seconds: number };
+  notifications: boolean;
+  launchAtStartup: boolean;
 }
 
 export interface StorageUsage {

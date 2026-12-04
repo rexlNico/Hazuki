@@ -1,4 +1,5 @@
 mod clips;
+mod desktop;
 mod ffmpeg;
 mod highlights;
 mod lcu;
@@ -219,6 +220,16 @@ async fn save_settings(
     let store = root.0.clone();
     let recorder = recorder.inner().clone();
     let saved = settings.clone();
+    settings.validate().map_err(|e| format!("{e:#}"))?;
+
+    // Hotkey/autostart first: if the hotkey is taken, nothing gets saved.
+    if let Err(e) = desktop::apply_hotkey(&app, &settings) {
+        let _ = desktop::apply_hotkey(&app, &store.get());
+        return Err(format!("{e:#}"));
+    }
+    desktop::apply_autostart(&app, settings.launch_at_startup)
+        .map_err(|e| format!("could not change launch at startup: {e:#}"))?;
+
     blocking(move || {
         settings.validate()?;
         std::fs::create_dir_all(&settings.recordings_dir)?;
@@ -343,6 +354,11 @@ pub fn self_test(dir: Option<PathBuf>) -> anyhow::Result<PathBuf> {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        // Must be first: a second launch just focuses the running instance
+        // (two instances would both record).
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            desktop::show_main_window(app);
+        }))
         .plugin(
             tauri_plugin_log::Builder::new()
                 .level(log::LevelFilter::Info)
@@ -350,6 +366,12 @@ pub fn run() {
         )
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_global_shortcut::Builder::new().build())
+        .plugin(tauri_plugin_autostart::init(
+            tauri_plugin_autostart::MacosLauncher::LaunchAgent,
+            Some(vec![desktop::MINIMIZED_ARG]),
+        ))
         .manage(SharedStatus::default())
         .setup(|app| {
             let store = Arc::new(settings::SettingsStore::load(
@@ -386,9 +408,30 @@ pub fn run() {
                 log::error!("ffmpeg.exe not found next to the executable; clips are disabled");
             }
             app.manage(FfmpegState(ffmpeg.clone()));
-            let watcher = Watcher::new(app.handle().clone(), recorder, ffmpeg, store)?;
+            let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+            app.manage(desktop::WatcherChannel(tx));
+            let watcher = Watcher::new(app.handle().clone(), recorder, ffmpeg, store, rx)?;
             tauri::async_runtime::spawn(watcher.run());
+
+            desktop::setup_tray(app.handle())?;
+            if let Err(e) = desktop::apply_hotkey(app.handle(), &config) {
+                log::warn!("{e:#}");
+            }
+            if let Err(e) = desktop::apply_autostart(app.handle(), config.launch_at_startup) {
+                log::warn!("autostart: {e:#}");
+            }
+            // Autostart launches straight to the tray.
+            if !std::env::args().any(|a| a == desktop::MINIMIZED_ARG) {
+                desktop::show_main_window(app.handle());
+            }
             Ok(())
+        })
+        // Closing the window keeps Hazuki recording in the tray; quit from the tray menu.
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                api.prevent_close();
+                let _ = window.hide();
+            }
         })
         .invoke_handler(tauri::generate_handler![
             get_status,
@@ -408,6 +451,18 @@ pub fn run() {
             delete_game,
             test_recording
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application")
+        .run(|app, event| {
+            if let tauri::RunEvent::Exit = event {
+                // Finalize an in-progress recording so the file stays playable.
+                if let Some(recorder) = app.try_state::<SharedRecorder>()
+                    && let Ok(mut rec) = recorder.lock()
+                    && rec.is_recording()
+                {
+                    log::info!("quitting during a recording; finalizing video");
+                    let _ = rec.stop();
+                }
+            }
+        });
 }

@@ -25,6 +25,8 @@ pub enum ClipKind {
     Auto,
     /// Exported by the user from the clip editor.
     Manual,
+    /// Saved with the clip hotkey during the game.
+    Hotkey,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -108,12 +110,56 @@ pub fn generate_auto_clips(ffmpeg: &Ffmpeg, root: &Path, id: &str) -> Result<Vec
 
     let created = clips.clone();
     update_record(root, id, move |r| {
-        r.clips.retain(|c| c.kind == ClipKind::Manual);
+        r.clips.retain(|c| c.kind != ClipKind::Auto);
         r.clips.extend(clips);
         Ok(())
     })?;
     log::info!("{} auto clips created for {id}", created.len());
     Ok(created)
+}
+
+/// Seconds kept after a hotkey press (the press usually comes right after the play).
+const HOTKEY_POST_ROLL: f64 = 2.0;
+
+/// Cut a clip for every clip-hotkey bookmark that doesn't have one yet.
+pub fn generate_hotkey_clips(ffmpeg: &Ffmpeg, root: &Path, id: &str, seconds: u32) -> Result<usize> {
+    let record: GameRecord = {
+        let _guard = RECORD_LOCK.lock().unwrap();
+        serde_json::from_slice(&std::fs::read(root.join(id).join(RECORD_FILE))?)?
+    };
+    if record.bookmarks.is_empty() {
+        return Ok(0);
+    }
+    let video = source_video(root, &record)?;
+    let dir = clips_dir(root, id);
+    std::fs::create_dir_all(&dir)?;
+
+    let mut clips = Vec::new();
+    for (i, &at) in record.bookmarks.iter().enumerate() {
+        let file = format!("hotkey-{:02}.mp4", i + 1);
+        if record.clips.iter().any(|c| c.file == file) {
+            continue;
+        }
+        let (start, end) = ((at - seconds as f64).max(0.0), at + HOTKEY_POST_ROLL);
+        if let Err(e) = ffmpeg.cut_copy(&video, start, end, &dir.join(&file)) {
+            log::warn!("hotkey clip {file} failed: {e:#}");
+            continue;
+        }
+        clips.push(Clip {
+            file,
+            label: format!("Hotkey clip {}", i + 1),
+            kind: ClipKind::Hotkey,
+            start,
+            end,
+            created_at: Utc::now(),
+        });
+    }
+    let count = clips.len();
+    update_record(root, id, move |r| {
+        r.clips.extend(clips);
+        Ok(())
+    })?;
+    Ok(count)
 }
 
 /// Re-encode a user-chosen range into a shareable clip.

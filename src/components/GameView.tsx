@@ -556,7 +556,7 @@ function ClipList(props: {
               <button className="clip-main" onClick={() => onPlay(c)} title="Play in Hazuki">
                 <span className="clip-label">{c.label}</span>
                 <span className="muted small">
-                  {c.kind === "auto" ? "Auto" : "Edited"} · {Math.round(c.end - c.start)}s
+                  {c.kind === "auto" ? "Auto" : c.kind === "hotkey" ? "Hotkey" : "Edited"} · {Math.round(c.end - c.start)}s
                 </span>
               </button>
               <span className="clip-actions">

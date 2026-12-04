@@ -50,6 +50,9 @@ pub struct GameRecord {
     /// The full recording was deleted (manually or by storage cleanup).
     #[serde(default)]
     pub video_removed: bool,
+    /// Clip hotkey presses, in video seconds.
+    #[serde(default)]
+    pub bookmarks: Vec<f64>,
 }
 
 impl GameRecord {
@@ -78,6 +81,7 @@ impl GameRecord {
             clips: Vec::new(),
             favorite: false,
             video_removed: false,
+            bookmarks: Vec::new(),
         }
     }
 

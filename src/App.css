@@ -801,3 +801,13 @@ input[type="checkbox"] {
 .settings .card > .muted.small {
   margin-top: 10px;
 }
+
+.btn.hotkey {
+  min-width: 140px;
+  font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+}
+
+.btn.hotkey.listening {
+  border-color: var(--accent);
+  color: var(--accent);
+}
