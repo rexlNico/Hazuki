@@ -24,9 +24,7 @@ Installed copies check `https://github.com/rexlNico/Hazuki/releases/latest/downl
 ### One-time setup
 
 1. Create the GitHub repository `rexlNico/Hazuki` and push this code.
-2. Add two repository secrets (Settings → Secrets and variables → Actions):
-   - `TAURI_SIGNING_PRIVATE_KEY`: the contents of `%USERPROFILE%\.tauri\hazuki.key`
-   - `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`: leave it empty. The key was generated without a password.
+2. Add the repository secret `TAURI_SIGNING_PRIVATE_KEY` (Settings → Secrets and variables → Actions) containing `%USERPROFILE%\.tauri\hazuki.key`. The key has no password.
 
 **Keep `hazuki.key` private and backed up.** If it's lost, existing installs can't be updated anymore, and everyone has to reinstall manually.
 
