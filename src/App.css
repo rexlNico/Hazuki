@@ -2225,6 +2225,11 @@ button.cloud-btn:hover {
   color: var(--ok);
 }
 
+.cloud-status.none {
+  color: var(--muted);
+  opacity: 0.6;
+}
+
 
 .uploads-page {
   max-width: 980px;

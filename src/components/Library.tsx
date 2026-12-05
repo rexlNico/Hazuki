@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { DATES, RESULTS, type DateFilter, type ResultFilter } from "../viewOptions";
 import { ChampionIcon } from "./Icons";
-import { CloudCheck, StickyNote } from "lucide-react";
+import { CloudCheck, CloudOff, StickyNote } from "lucide-react";
 import { useCloudEnabled } from "../uploads";
 import {
   POSITIONS,
@@ -254,7 +254,6 @@ export default function Library({ status, onOpen }: { status: Status | null; onO
                       : `${g.highlightCount} highlight${g.highlightCount === 1 ? "" : "s"}`}
                   </span>
                   {cloudEnabled && <CloudStatus game={g} />}
-                  {!g.hasVideo && !g.videoRemoved && <span className="pill">no video</span>}
                 </button>
               </li>
             ))}
@@ -266,9 +265,16 @@ export default function Library({ status, onOpen }: { status: Status | null; onO
 }
 
 /** Cloud backup state of a game: everything / part / nothing uploaded. */
-/** Green cloud when the full recording is backed up; nothing otherwise. */
+/** Green cloud when the full recording is backed up, grey when it isn't yet; nothing without a recording. */
 function CloudStatus({ game: g }: { game: GameSummary }) {
-  if (!g.cloudVideo) return <span className="cloud-status" />;
+  if (!g.cloudVideo) {
+    if (!g.hasVideo) return <span className="cloud-status" />;
+    return (
+      <span className="cloud-status none" title="Full recording is not in the cloud">
+        <CloudOff size={16} />
+      </span>
+    );
+  }
   const clips = g.clipCount ? ` · ${g.cloudClips} of ${g.clipCount} clips too` : "";
   return (
     <span className="cloud-status full" title={`Full recording is in the cloud${clips}`}>
