@@ -196,6 +196,20 @@ export default function CloudSettings({ draft, update }: { draft: Settings; upda
               <span>Mbit/s</span>
               <span className="muted small">0 = no limit · applies immediately, also to running uploads</span>
             </div>
+            <label htmlFor="cloud-down-limit">Download speed limit</label>
+            <div className="inline">
+              <input
+                id="cloud-down-limit"
+                className="input num"
+                type="number"
+                min={0}
+                step={1}
+                value={cloud.maxDownloadMbps ?? 0}
+                onChange={(e) => set((c) => ({ ...c, maxDownloadMbps: Math.max(0, Number(e.target.value) || 0) }))}
+              />
+              <span>Mbit/s</span>
+              <span className="muted small">0 = no limit</span>
+            </div>
           </div>
 
           <div className="checks cloud-options">

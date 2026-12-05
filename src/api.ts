@@ -39,6 +39,8 @@ export interface GameSummary {
   /** Game notes and marker texts. */
   notes: string;
   markerCount: number;
+  /** Both teams' champions, in lane order (top → support). */
+  teams: { ally: string[]; enemy: string[] } | null;
 }
 
 export type MomentKind = "kill" | "multikill" | "death" | "assist" | "objective";
@@ -192,6 +194,10 @@ export interface GameStats {
   opponent: string | null;
   rankBefore: RankEntry[] | null;
   rankAfter: RankEntry[] | null;
+  /** Enemy champion that got the kill, once per death (turrets etc. left out). */
+  killedBy: string[];
+  /** Every champion on the enemy team. */
+  enemies: string[];
 }
 
 export interface RankEntry {
@@ -270,11 +276,17 @@ export interface CloudSettings {
   pauseWhilePlaying: boolean;
   /** Mbit/s; 0 = unlimited. */
   maxUploadMbps: number;
+  /** Mbit/s; 0 = unlimited. */
+  maxDownloadMbps?: number;
 }
 
 export type UploadState = "queued" | "uploading" | "paused" | "done" | "failed" | "stopped";
 
+export type Direction = "upload" | "download";
+
+/** One upload or download ("uploading" = transferring, either way). */
 export interface UploadStatus {
+  direction: Direction;
   game: string;
   /** Relative to the game folder: video.mp4, game.json, clips/<file>. */
   path: string;
@@ -399,15 +411,38 @@ export const setUploadsPaused = (paused: boolean) => invoke<void>("uploads_set_p
 export const clearFinishedUploads = () => invoke<void>("uploads_clear_finished");
 /** Paths relative to the game folder; empty = the game's whole cloud folder. */
 export const deleteCloud = (id: string, paths: string[]) => invoke<void>("delete_cloud", { id, paths });
-/** Copy a backed-up file (`video.mp4`, `clips/<file>`) back to this PC. */
+/** Queue a download of a backed-up file (`video.mp4`, `clips/<file>`) back to this PC. */
 export const downloadCloud = (id: string, path: string) => invoke<void>("download_cloud", { id, path });
+
+/** The same queue controls for either direction. */
+export const transfers = {
+  upload: {
+    statuses: uploadStatuses,
+    queue: uploadQueue,
+    stop: uploadStop,
+    retry: uploadRetry,
+    setPaused: setUploadsPaused,
+    clearFinished: clearFinishedUploads,
+    event: "hazuki://upload",
+  },
+  download: {
+    statuses: () => invoke<UploadStatus[]>("download_statuses"),
+    queue: () => invoke<QueueView>("download_queue"),
+    stop: (game: string, path: string) => invoke<void>("download_stop", { game, path }),
+    retry: downloadCloud,
+    setPaused: (paused: boolean) => invoke<void>("downloads_set_paused", { paused }),
+    clearFinished: () => invoke<void>("downloads_clear_finished"),
+    event: "hazuki://download",
+  },
+} as const;
+
+/** Payload is null for bulk changes (e.g. history cleared). */
+export const onTransfer = (direction: Direction, cb: (s: UploadStatus | null) => void): Promise<UnlistenFn> =>
+  listen<UploadStatus | null>(transfers[direction].event, (e) => cb(e.payload));
 export const setCloudSecret = (provider: CloudProvider, secret: string) =>
   invoke<void>("set_cloud_secret", { provider, secret });
 export const hasCloudSecret = (provider: CloudProvider) => invoke<boolean>("has_cloud_secret", { provider });
 export const testCloud = (cloud: CloudSettings) => invoke<string>("test_cloud", { cloud });
-/** Payload is null for bulk changes (e.g. history cleared). */
-export const onUpload = (cb: (s: UploadStatus | null) => void): Promise<UnlistenFn> =>
-  listen<UploadStatus | null>("hazuki://upload", (e) => cb(e.payload));
 
 export const getStatus = () => invoke<Status>("get_status");
 export const listGames = () => invoke<GameSummary[]>("list_games");
@@ -454,8 +489,8 @@ export const videoSrc = (path: string, version?: string | number | boolean) =>
 export const clipSrc = (clipsDir: string, file: string) => mediaUrl(`${clipsDir}/${file}`);
 /** URL of any file inside the recordings folder. */
 export const fileSrc = (path: string) => mediaUrl(path);
-/** Preview image path of a game (no `clip`) or clip; null when none can be made. */
-export const thumbnail = (id: string, clip?: string) => invoke<string | null>("thumbnail", { id, clip: clip ?? null });
+/** Preview image path of a clip; null when none can be made. */
+export const thumbnail = (id: string, clip: string) => invoke<string | null>("thumbnail", { id, clip });
 
 /** Audio-only copy of one recording track (0 = all sound), for the player's track switch. */
 export const audioTrack = (id: string, track: number) =>

@@ -1,15 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Clapperboard, FileJson, Film, Gauge, Pause, Play, RotateCcw, Square, Trash2 } from "lucide-react";
+import { Clapperboard, Download, FileJson, Film, Gauge, Pause, Play, RotateCcw, Square, Trash2, Upload } from "lucide-react";
 import {
-  clearFinishedUploads,
   formatBytes,
   getSettings,
   listGames,
   queueName,
   saveSettings,
-  setUploadsPaused,
-  uploadRetry,
-  uploadStop,
+  transfers,
+  type Direction,
   type GameSummary,
   type UploadStatus,
 } from "../api";
@@ -20,7 +18,7 @@ const LIMITS = [0, 2, 5, 10, 20, 50, 100];
 
 const STATE_LABEL: Record<UploadStatus["state"], string> = {
   queued: "Waiting",
-  uploading: "Uploading",
+  uploading: "Transferring",
   paused: "Paused",
   done: "Done",
   failed: "Failed",
@@ -39,7 +37,7 @@ function FileIcon({ path }: { path: string }) {
   return <Film size={16} />;
 }
 
-/** Upload speed per item from successive progress samples (bytes/s). */
+/** Transfer speed per item from successive progress samples (bytes/s). */
 function useSpeeds(items: UploadStatus[]) {
   const samples = useRef(new Map<string, { sent: number; at: number; speed: number }>());
   return useMemo(() => {
@@ -64,14 +62,53 @@ function useSpeeds(items: UploadStatus[]) {
   }, [items]);
 }
 
-export default function UploadsPage({ onOpenGame }: { onOpenGame: (id: string) => void }) {
-  const [view, refresh] = useQueue();
+export default function TransfersPage({ onOpenGame }: { onOpenGame: (id: string) => void }) {
   const [games, setGames] = useState<Map<string, GameSummary>>(new Map());
-  const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     listGames().then((list) => setGames(new Map(list.map((g) => [g.id, g]))));
   }, []);
+
+  return (
+    <main className="app uploads-page">
+      <div className="settings-head">
+        <h1>Transfers</h1>
+      </div>
+      <TransferSection direction="upload" games={games} onOpenGame={onOpenGame} />
+      <TransferSection direction="download" games={games} onOpenGame={onOpenGame} />
+    </main>
+  );
+}
+
+const SECTION = {
+  upload: {
+    title: "Uploads",
+    icon: <Upload size={16} />,
+    empty: "Uploads you start, or automatic uploads after games, show up here.",
+    idle: "Nothing to upload",
+    limitKey: "maxUploadMbps",
+  },
+  download: {
+    title: "Downloads",
+    icon: <Download size={16} />,
+    empty: "Files you get back from the cloud (cloud icon → Download to this PC) show up here.",
+    idle: "Nothing to download",
+    limitKey: "maxDownloadMbps",
+  },
+} as const;
+
+/** One queue (uploads or downloads): speed limit, pause, running/queued items and recent history. */
+function TransferSection(props: {
+  direction: Direction;
+  games: Map<string, GameSummary>;
+  onOpenGame: (id: string) => void;
+}) {
+  const { direction, games, onOpenGame } = props;
+  const meta = SECTION[direction];
+  const api = transfers[direction];
+  const [view, refresh] = useQueue(direction);
+  const [error, setError] = useState<string | null>(null);
+  const [showHistory, setShowHistory] = useState(false);
 
   const items = view?.items ?? [];
   const speeds = useSpeeds(items);
@@ -88,93 +125,98 @@ export default function UploadsPage({ onOpenGame }: { onOpenGame: (id: string) =
   const setLimit = (mbps: number) =>
     act(async () => {
       const s = await getSettings();
-      await saveSettings({ ...s, cloud: { ...s.cloud, maxUploadMbps: mbps } });
+      await saveSettings({ ...s, cloud: { ...s.cloud, [meta.limitKey]: mbps } });
     });
 
   const remainingBytes = pending.reduce((sum, i) => sum + Math.max(0, i.total - i.sent), 0);
+  const totalSpeed = [...speeds.values()].reduce((a, b) => a + b, 0);
+  const limit = view?.limitMbps ? Math.round(view.limitMbps) : 0;
 
   return (
-    <main className="app uploads-page">
-      <div className="settings-head">
-        <h1>Uploads</h1>
+    <section className="card transfer-section">
+      <div className="card-head transfer-head">
+        <h2 className="transfer-title">
+          {meta.icon} {meta.title}
+        </h2>
+        <span className="muted small transfer-summary">
+          {pending.length === 0
+            ? meta.idle
+            : `${pending.length} item${pending.length === 1 ? "" : "s"}${remainingBytes ? ` · ${formatBytes(remainingBytes)} left` : ""}${
+                totalSpeed > 0 ? ` · ${formatBytes(totalSpeed)}/s` : ""
+              }`}
+          {view?.paused && " · paused"}
+        </span>
         <div className="player-controls">
-          <label className="inline limit" title="Upload speed limit">
+          <label className="inline limit" title={`${meta.title.slice(0, -1)} speed limit`}>
             <Gauge size={15} />
-            <select value={view?.limitMbps ? Math.round(view.limitMbps) : 0} onChange={(e) => setLimit(Number(e.target.value))}>
+            <select value={limit} onChange={(e) => setLimit(Number(e.target.value))}>
               {LIMITS.map((l) => (
                 <option key={l} value={l}>
                   {l === 0 ? "No limit" : `${l} Mbit/s`}
                 </option>
               ))}
-              {view && view.limitMbps > 0 && !LIMITS.includes(Math.round(view.limitMbps)) && (
-                <option value={Math.round(view.limitMbps)}>{Math.round(view.limitMbps)} Mbit/s</option>
-              )}
+              {limit > 0 && !LIMITS.includes(limit) && <option value={limit}>{limit} Mbit/s</option>}
             </select>
           </label>
           {view?.paused ? (
-            <button className="btn" onClick={() => act(() => setUploadsPaused(false))}>
-              <Play size={14} /> Resume all
+            <button className="btn small" onClick={() => act(() => api.setPaused(false))}>
+              <Play size={13} /> Resume
             </button>
           ) : (
-            <button className="btn ghost" onClick={() => act(() => setUploadsPaused(true))} disabled={pending.length === 0}>
-              <Pause size={14} /> Pause all
+            <button className="btn ghost small" onClick={() => act(() => api.setPaused(true))} disabled={pending.length === 0}>
+              <Pause size={13} /> Pause
             </button>
           )}
         </div>
       </div>
       {error && <p className="error small">{error}</p>}
 
-      <section className="card">
-        <div className="card-head">
-          <h2>Queue</h2>
-          <span className="muted small">
-            {pending.length === 0
-              ? "Nothing to upload"
-              : `${pending.length} item${pending.length === 1 ? "" : "s"}${remainingBytes ? ` · ${formatBytes(remainingBytes)} left` : ""}`}
-            {view?.paused && " · paused"}
-          </span>
-        </div>
-        {pending.length === 0 ? (
-          <p className="muted empty">Uploads you start, or automatic uploads after games, show up here.</p>
-        ) : (
-          <ul className="queue">
-            {pending.map((item) => (
-              <QueueRow
-                key={`${item.game}|${item.path}`}
-                item={item}
-                game={games.get(item.game)}
-                speed={speeds.get(`${item.game}|${item.path}`) ?? 0}
-                onOpenGame={onOpenGame}
-                onStop={() => act(() => uploadStop(item.game, item.path))}
-              />
-            ))}
-          </ul>
-        )}
-      </section>
+      {pending.length === 0 ? (
+        <p className="muted small transfer-empty">{meta.empty}</p>
+      ) : (
+        <ul className="queue">
+          {pending.map((item) => (
+            <QueueRow
+              key={`${item.game}|${item.path}`}
+              item={item}
+              game={games.get(item.game)}
+              speed={speeds.get(`${item.game}|${item.path}`) ?? 0}
+              onOpenGame={onOpenGame}
+              onStop={() => act(() => api.stop(item.game, item.path))}
+            />
+          ))}
+        </ul>
+      )}
 
       {history.length > 0 && (
-        <section className="card">
-          <div className="card-head">
-            <h2>Recent</h2>
-            <button className="btn ghost" onClick={() => act(clearFinishedUploads)}>
-              <Trash2 size={14} /> Clear
+        <div className="transfer-history">
+          <div className="transfer-history-head">
+            <button className="link-btn small" onClick={() => setShowHistory(!showHistory)} aria-expanded={showHistory}>
+              {showHistory ? "Hide" : "Show"} recent ({history.length})
             </button>
+            {showHistory && (
+              <button className="btn ghost small" onClick={() => act(api.clearFinished)}>
+                <Trash2 size={13} /> Clear
+              </button>
+            )}
           </div>
-          <ul className="queue">
-            {history.map((item) => (
-              <QueueRow
-                key={`${item.game}|${item.path}`}
-                item={item}
-                game={games.get(item.game)}
-                speed={0}
-                onOpenGame={onOpenGame}
-                onRetry={() => act(() => uploadRetry(item.game, item.path))}
-              />
-            ))}
-          </ul>
-        </section>
+          {showHistory && (
+            <ul className="queue">
+              {history.map((item) => (
+                <QueueRow
+                  key={`${item.game}|${item.path}`}
+                  item={item}
+                  game={games.get(item.game)}
+                  speed={0}
+                  onOpenGame={onOpenGame}
+                  onRetry={() => act(() => api.retry(item.game, item.path))}
+                />
+              ))}
+            </ul>
+          )}
+        </div>
       )}
-    </main>
+    </section>
   );
 }
 
@@ -222,7 +264,7 @@ function QueueRow(props: {
       </button>
       <span className="queue-state small">{item.state === "uploading" ? `${pct}%` : STATE_LABEL[item.state]}</span>
       {onStop && (
-        <button className="icon-btn danger" title="Stop this upload" onClick={onStop}>
+        <button className="icon-btn danger" title={`Stop this ${item.direction}`} onClick={onStop}>
           <Square size={14} />
         </button>
       )}

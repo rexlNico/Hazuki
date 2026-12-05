@@ -59,6 +59,10 @@ const RECENT_GAMES = 10;
 const MIN_COMPARE = 5;
 /** Fewest finished games against an opponent to rank the matchup. */
 const MIN_MATCHUP_GAMES = 3;
+/** Rows per list in the enemies card. */
+const ENEMY_ROWS = 6;
+
+type EnemyView = "deaths" | "best" | "worst";
 
 function perMin(v: number | null, g: GameStats) {
   return v == null || !g.duration ? null : v / (g.duration / 60);
@@ -216,6 +220,7 @@ export default function StatsPage({ onOpenGame }: { onOpenGame: (id: string) => 
   const [group, setGroup] = useState<Group>("champion");
   const [sort, setSort] = useState<SortKey>("games");
   const [metric, setMetric] = useState<Metric>("kda");
+  const [enemyView, setEnemyView] = useState<EnemyView>("deaths");
 
   // Start with the default filters from the settings.
   useEffect(() => {
@@ -511,6 +516,41 @@ export default function StatsPage({ onOpenGame }: { onOpenGame: (id: string) => 
       .sort((a, b) => a.wr - b.wr || b.t.decided - a.t.decided)
       .slice(0, 3);
     return { best, worst };
+  }, [games]);
+
+  /** Who kills you most, and your win rate against each enemy champion. */
+  const enemies = useMemo(() => {
+    const deaths = new Map<string, number>();
+    const faced = new Map<string, { games: number; decided: number; wins: number }>();
+    for (const g of games) {
+      for (const c of g.killedBy ?? []) deaths.set(c, (deaths.get(c) ?? 0) + 1);
+      for (const c of new Set(g.enemies ?? [])) {
+        const e = faced.get(c) ?? { games: 0, decided: 0, wins: 0 };
+        e.games++;
+        if (g.result === "Win" || g.result === "Lose") {
+          e.decided++;
+          if (g.result === "Win") e.wins++;
+        }
+        faced.set(c, e);
+      }
+    }
+    const killers = [...deaths.entries()]
+      .map(([name, count]) => ({ name, count, games: faced.get(name)?.games ?? 0 }))
+      .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name))
+      .slice(0, ENEMY_ROWS);
+    const rated = [...faced.entries()]
+      .filter(([, e]) => e.decided >= MIN_MATCHUP_GAMES)
+      .map(([name, e]) => ({ name, ...e, wr: e.wins / e.decided }));
+    const best = rated
+      .filter((e) => e.wr >= 0.5)
+      .sort((a, b) => b.wr - a.wr || b.decided - a.decided)
+      .slice(0, ENEMY_ROWS);
+    const worst = rated
+      .filter((e) => e.wr < 0.5)
+      .sort((a, b) => a.wr - b.wr || b.decided - a.decided)
+      .slice(0, ENEMY_ROWS);
+    const totalDeaths = [...deaths.values()].reduce((a, b) => a + b, 0);
+    return { killers, best, worst, totalDeaths, hasData: faced.size > 0 || deaths.size > 0 };
   }, [games]);
 
   const form = games.slice(0, FORM_GAMES).reverse();
@@ -859,6 +899,75 @@ export default function StatsPage({ onOpenGame }: { onOpenGame: (id: string) => 
             </section>
 
             <div className="stats-side">
+              {enemies.hasData && (
+                <section className="card">
+                  <div className="chart-head">
+                    <h2>Enemies</h2>
+                    <div className="segmented small" role="group" aria-label="Enemy list">
+                      {(
+                        [
+                          ["deaths", "Died to"],
+                          ["best", "Best vs"],
+                          ["worst", "Worst vs"],
+                        ] as [EnemyView, string][]
+                      ).map(([v, label]) => (
+                        <button key={v} className={enemyView === v ? "active" : ""} onClick={() => setEnemyView(v)}>
+                          {label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  {enemyView === "deaths" ? (
+                    enemies.killers.length === 0 ? (
+                      <p className="muted small chart-empty">No deaths to champions in these games.</p>
+                    ) : (
+                      <ul className="enemy-list">
+                        {enemies.killers.map((k) => (
+                          <li key={k.name}>
+                            <ChampionIcon name={k.name} size={24} />
+                            <span className="enemy-name">{k.name}</span>
+                            <span className="enemy-bar" aria-hidden>
+                              <span style={{ width: `${(k.count / enemies.killers[0].count) * 100}%` }} />
+                            </span>
+                            <span className="num loss-text">{k.count}</span>
+                            <span className="muted small num" title="Deaths per game with this champion on the enemy team">
+                              {k.games ? `${(k.count / k.games).toFixed(1)}/game` : ""}
+                            </span>
+                          </li>
+                        ))}
+                      </ul>
+                    )
+                  ) : (enemyView === "best" ? enemies.best : enemies.worst).length === 0 ? (
+                    <p className="muted small chart-empty">
+                      {enemyView === "best"
+                        ? `No champion you beat at least half the time yet (${MIN_MATCHUP_GAMES}+ games against them).`
+                        : `No champion you lose to more often than not (${MIN_MATCHUP_GAMES}+ games against them).`}
+                    </p>
+                  ) : (
+                    <ul className="enemy-list">
+                      {(enemyView === "best" ? enemies.best : enemies.worst).map((e) => (
+                        <li key={e.name}>
+                          <ChampionIcon name={e.name} size={24} />
+                          <span className="enemy-name">{e.name}</span>
+                          <span className="enemy-bar wr" aria-hidden>
+                            <span className={e.wr >= 0.5 ? "good" : ""} style={{ width: `${e.wr * 100}%` }} />
+                          </span>
+                          <span className={`num ${e.wr >= 0.5 ? "win-text" : "loss-text"}`}>{pct(e.wr)}</span>
+                          <span className="muted small num">
+                            {e.wins}W {e.decided - e.wins}L
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                  <p className="muted small enemy-note">
+                    {enemyView === "deaths"
+                      ? `${enemies.totalDeaths} deaths to champions in ${games.length} games`
+                      : "Any champion on the enemy team, not only your lane opponent"}
+                    {champion !== "all" ? ` · playing ${champion}` : ""}
+                  </p>
+                </section>
+              )}
               {(matchups.best.length > 0 || matchups.worst.length > 0) && (
                 <section className="card">
                   <div className="chart-head">

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
-import { Check } from "lucide-react";
+import { AppWindow, Check, Cloud, HardDrive, Keyboard, ListFilter, Video, type LucideIcon } from "lucide-react";
 import { UpdateSettings } from "./Updates";
 import CloudSettings from "./CloudSettings";
 import Troubleshooting from "./Troubleshooting";
@@ -44,7 +44,37 @@ const MODES: [keyof Settings["modes"], string][] = [
   ["other", "Rotating & other modes"],
 ];
 
+type Category = "recording" | "hotkeys" | "storage" | "cloud" | "views" | "app";
+
+const CATEGORIES: { id: Category; label: string; icon: LucideIcon }[] = [
+  { id: "recording", label: "Recording", icon: Video },
+  { id: "hotkeys", label: "Hotkeys", icon: Keyboard },
+  { id: "storage", label: "Storage", icon: HardDrive },
+  { id: "cloud", label: "Cloud backup", icon: Cloud },
+  { id: "views", label: "Default filters", icon: ListFilter },
+  { id: "app", label: "App & updates", icon: AppWindow },
+];
+const CATEGORY_KEY = "hazuki.settings.category";
+
+function loadCategory(): Category {
+  try {
+    const c = localStorage.getItem(CATEGORY_KEY);
+    return CATEGORIES.some((x) => x.id === c) ? (c as Category) : "recording";
+  } catch {
+    return "recording";
+  }
+}
+
 export default function SettingsPage({ recording }: { recording: boolean }) {
+  const [category, setCategory] = useState<Category>(loadCategory);
+  const chooseCategory = (c: Category) => {
+    setCategory(c);
+    try {
+      localStorage.setItem(CATEGORY_KEY, c);
+    } catch {
+      /* not remembered */
+    }
+  };
   const [saved, setSaved] = useState<Settings | null>(null);
   const [draft, setDraft] = useState<Settings | null>(null);
   const [usage, setUsage] = useState<StorageUsage | null>(null);
@@ -149,349 +179,387 @@ export default function SettingsPage({ recording }: { recording: boolean }) {
         </div>
       </div>
 
-      <section className="card">
-        <h2>Video</h2>
-        <div className="form">
-          <label htmlFor="res">Resolution</label>
-          <select
-            id="res"
-            value={resKey}
-            onChange={(e) => {
-              const [width, height] = e.target.value.split("x").map(Number);
-              update((s) => ({ ...s, video: { ...s.video, width, height } }));
-            }}
-          >
-            {!RESOLUTIONS.some(([w, h]) => `${w}x${h}` === resKey) && <option value={resKey}>{resKey}</option>}
-            {RESOLUTIONS.map(([w, h]) => (
-              <option key={w} value={`${w}x${h}`}>
-                {w} × {h}
-              </option>
-            ))}
-          </select>
-
-          <label htmlFor="fps">Frame rate</label>
-          <select
-            id="fps"
-            value={draft.video.fps}
-            onChange={(e) => update((s) => ({ ...s, video: { ...s.video, fps: Number(e.target.value) } }))}
-          >
-            {[30, 60, 120].map((f) => (
-              <option key={f} value={f}>
-                {f} fps
-              </option>
-            ))}
-          </select>
-
-          <label htmlFor="bitrate">Quality</label>
-          <div className="inline">
-            <input
-              id="bitrate"
-              type="range"
-              min={2000}
-              max={50000}
-              step={1000}
-              value={draft.video.bitrateKbps}
-              onChange={(e) =>
-                update((s) => ({ ...s, video: { ...s.video, bitrateKbps: Number(e.target.value) } }))
-              }
-            />
-            <span className="num">{(draft.video.bitrateKbps / 1000).toFixed(0)} Mbps</span>
-            <span className="muted small">≈ {formatBytes((draft.video.bitrateKbps * 1000 * 60 * 30) / 8)} per 30 min</span>
-          </div>
-        </div>
-        <div className="checks video-checks">
-          <label>
-            <input
-              type="checkbox"
-              checked={draft.video.skipLoadingScreen}
-              onChange={(e) => update((s) => ({ ...s, video: { ...s.video, skipLoadingScreen: e.target.checked } }))}
-            />
-            Skip the loading screen (start recording when the game clock starts; saves space)
-          </label>
-        </div>
-        {videoChanged && <p className="muted small">Video changes apply from the next game.</p>}
-      </section>
-
-      <section className="card">
-        <h2>Audio</h2>
-        <p className="muted small">
-          Game sound is always recorded. Each source is saved on its own track, so you can drop voices when exporting.
-        </p>
-        <div className="checks">
-          <label>
-            <input
-              type="checkbox"
-              checked={draft.audio.recordMic}
-              onChange={(e) => update((s) => ({ ...s, audio: { ...s.audio, recordMic: e.target.checked } }))}
-            />
-            Microphone
-          </label>
-          {draft.audio.recordMic && <MicPicker value={draft.audio.micDevice ?? "default"} onChange={(micDevice) => update((s) => ({ ...s, audio: { ...s.audio, micDevice } }))} />}
-          <label>
-            <input
-              type="checkbox"
-              checked={draft.audio.recordDiscord}
-              onChange={(e) => update((s) => ({ ...s, audio: { ...s.audio, recordDiscord: e.target.checked } }))}
-            />
-            Discord
-          </label>
-        </div>
-        <h3 className="subhead">Track names</h3>
-        <p className="muted small">Shown in the player's audio menu and the clip editor. Leave empty for the default.</p>
-        <div className="track-names">
-          {(["all", "game", "mic", "discord"] as const).map((key) => (
-            <label key={key}>
-              <span className="muted small">{TRACK_DEFAULTS[key]}</span>
-              <input
-                className="input"
-                maxLength={40}
-                placeholder={TRACK_DEFAULTS[key]}
-                value={draft.audio.trackNames?.[key] ?? ""}
-                onChange={(e) =>
-                  update((s) => ({
-                    ...s,
-                    audio: { ...s.audio, trackNames: { ...(s.audio.trackNames ?? {}), [key]: e.target.value } },
-                  }))
-                }
-              />
-            </label>
-          ))}
-        </div>
-      </section>
-
-      <section className="card">
-        <h2>Game modes to record</h2>
-        <div className="checks grid">
-          {MODES.map(([key, label]) => (
-            <label key={key}>
-              <input
-                type="checkbox"
-                checked={draft.modes[key]}
-                onChange={(e) => update((s) => ({ ...s, modes: { ...s.modes, [key]: e.target.checked } }))}
-              />
-              {label}
-            </label>
-          ))}
-        </div>
-      </section>
-
-
-      <section className="card">
-        <h2>Clip hotkey</h2>
-        <p className="muted small">
-          Press the hotkey during a game to keep the moment. The clip is cut from the recording when the game ends,
-          so it costs no performance while playing.
-        </p>
-        <div className="form">
-          <label htmlFor="hk-on">Enabled</label>
-          <div className="checks">
-            <label>
-              <input
-                id="hk-on"
-                type="checkbox"
-                checked={draft.hotkey.enabled}
-                onChange={(e) => update((s) => ({ ...s, hotkey: { ...s.hotkey, enabled: e.target.checked } }))}
-              />
-              Use a global hotkey
-            </label>
-          </div>
-
-          <label>Hotkey</label>
-          <HotkeyInput
-            value={draft.hotkey.shortcut}
-            disabled={!draft.hotkey.enabled}
-            onChange={(shortcut) => update((s) => ({ ...s, hotkey: { ...s.hotkey, shortcut } }))}
-          />
-
-          <label htmlFor="hk-len">Clip length</label>
-          <div className="inline">
-            <input
-              id="hk-len"
-              type="range"
-              min={10}
-              max={120}
-              step={5}
-              value={draft.hotkey.seconds}
-              disabled={!draft.hotkey.enabled}
-              onChange={(e) =>
-                update((s) => ({ ...s, hotkey: { ...s.hotkey, seconds: Number(e.target.value) } }))
-              }
-            />
-            <span className="num">last {draft.hotkey.seconds}s</span>
-          </div>
-
-          <label htmlFor="mk-on">Marker hotkey</label>
-          <div className="inline">
-            <label className="check-inline">
-              <input
-                id="mk-on"
-                type="checkbox"
-                checked={!!draft.hotkey.markerShortcut}
-                onChange={(e) =>
-                  update((s) => ({ ...s, hotkey: { ...s.hotkey, markerShortcut: e.target.checked ? "Alt+F9" : "" } }))
-                }
-              />
-              On
-            </label>
-            {!!draft.hotkey.markerShortcut && (
-              <HotkeyInput
-                value={draft.hotkey.markerShortcut}
-                onChange={(markerShortcut) => update((s) => ({ ...s, hotkey: { ...s.hotkey, markerShortcut } }))}
-              />
-            )}
-          </div>
-          <span />
-          <p className="muted small">Drops a marker at that moment, without making a clip. Add a note to it after the game.</p>
-        </div>
-      </section>
-
-      <DefaultFilters value={draft.viewDefaults ?? {}} onChange={(viewDefaults) => update((s) => ({ ...s, viewDefaults }))} />
-
-      <section className="card">
-        <h2>App</h2>
-        <div className="checks">
-          <label>
-            <input
-              type="checkbox"
-              checked={draft.launchAtStartup}
-              onChange={(e) => update((s) => ({ ...s, launchAtStartup: e.target.checked }))}
-            />
-            Launch with Windows (starts in the tray)
-          </label>
-          <label>
-            <input
-              type="checkbox"
-              checked={draft.notifications}
-              onChange={(e) => update((s) => ({ ...s, notifications: e.target.checked }))}
-            />
-            Show notifications (recording started, game saved, clip saved)
-          </label>
-          <label>
-            <input
-              type="checkbox"
-              checked={draft.autoUpdateCheck}
-              onChange={(e) => update((s) => ({ ...s, autoUpdateCheck: e.target.checked }))}
-            />
-            Check for updates automatically (at start and every 6 hours)
-          </label>
-        </div>
-        <p className="muted small">
-          Closing the window keeps Hazuki running in the tray so games are still recorded. Use “Quit Hazuki” in the
-          tray menu to exit.
-        </p>
-      </section>
-
-      <section className="card">
-        <h2>Storage</h2>
-        <div className="form">
-          <label>Recordings folder</label>
-          <div className="inline">
-            <code className="path" title={draft.recordingsDir}>
-              {draft.recordingsDir}
-            </code>
-            <button className="btn ghost" onClick={pickFolder}>
-              Change…
+      <div className="settings-layout">
+        <nav className="settings-nav" aria-label="Settings sections">
+          {CATEGORIES.map((c) => (
+            <button
+              key={c.id}
+              className={category === c.id ? "active" : ""}
+              aria-current={category === c.id ? "page" : undefined}
+              onClick={() => chooseCategory(c.id)}
+            >
+              <c.icon size={16} />
+              {c.label}
             </button>
-          </div>
+          ))}
+        </nav>
+        <div className="settings-body">
+          {category === "recording" && (
+            <>
+            <section className="card">
+              <h2>Video</h2>
+              <div className="form">
+                <label htmlFor="res">Resolution</label>
+                <select
+                  id="res"
+                  value={resKey}
+                  onChange={(e) => {
+                    const [width, height] = e.target.value.split("x").map(Number);
+                    update((s) => ({ ...s, video: { ...s.video, width, height } }));
+                  }}
+                >
+                  {!RESOLUTIONS.some(([w, h]) => `${w}x${h}` === resKey) && <option value={resKey}>{resKey}</option>}
+                  {RESOLUTIONS.map(([w, h]) => (
+                    <option key={w} value={`${w}x${h}`}>
+                      {w} × {h}
+                    </option>
+                  ))}
+                </select>
 
-          <label htmlFor="cap">Keep recordings up to</label>
-          <div className="inline">
-            <input
-              id="cap"
-              className="input num"
-              type="number"
-              min={0}
-              step={10}
-              value={draft.storage.maxRecordingsGb}
-              onChange={(e) =>
-                update((s) => ({
-                  ...s,
-                  storage: { ...s.storage, maxRecordingsGb: Math.max(0, Number(e.target.value) || 0) },
-                }))
-              }
-            />
-            <span>GB</span>
-            <span className="muted small">0 = no limit</span>
-          </div>
+                <label htmlFor="fps">Frame rate</label>
+                <select
+                  id="fps"
+                  value={draft.video.fps}
+                  onChange={(e) => update((s) => ({ ...s, video: { ...s.video, fps: Number(e.target.value) } }))}
+                >
+                  {[30, 60, 120].map((f) => (
+                    <option key={f} value={f}>
+                      {f} fps
+                    </option>
+                  ))}
+                </select>
 
-          <label htmlFor="shrink">Shrink old recordings</label>
-          <div className="inline">
-            <label className="check-inline">
-              <input
-                id="shrink"
-                type="checkbox"
-                checked={(draft.storage.shrinkAfterDays ?? 0) > 0}
-                onChange={(e) =>
-                  update((s) => ({ ...s, storage: { ...s.storage, shrinkAfterDays: e.target.checked ? 14 : 0 } }))
-                }
-              />
-              after
-            </label>
-            <input
-              className="input num"
-              type="number"
-              min={1}
-              max={3650}
-              disabled={(draft.storage.shrinkAfterDays ?? 0) === 0}
-              value={draft.storage.shrinkAfterDays || 14}
-              onChange={(e) =>
-                update((s) => ({
-                  ...s,
-                  storage: { ...s.storage, shrinkAfterDays: Math.min(3650, Math.max(1, Math.round(Number(e.target.value) || 1))) },
-                }))
-              }
-            />
-            <span>days</span>
-          </div>
-          <span />
-          <p className="muted small">
-            Re-encodes older recordings to 720p and 30 fps (usually a quarter of the size or less) so you can keep more
-            of them before the limit deletes any. Runs in the background, never during a game. Favourites are left
-            alone.
-          </p>
-        </div>
-
-        {draft.recordingsDir !== initial.recordingsDir && (
-          <p className="muted small">
-            New games will be saved in the new folder. Existing games stay where they are and won't show in the
-            library until you move them there.
-          </p>
-        )}
-
-        {usage && (
-          <div className="usage">
-            <UsageBar usage={usage} capBytes={draft.storage.maxRecordingsGb > 0 ? capBytes : null} />
-            <dl className="stats">
-              <div>
-                <dt>Full recordings</dt>
-                <dd>
-                  {formatBytes(usage.recordingsBytes)} · {usage.recordingCount} of {usage.gameCount} games
-                </dd>
+                <label htmlFor="bitrate">Quality</label>
+                <div className="inline">
+                  <input
+                    id="bitrate"
+                    type="range"
+                    min={2000}
+                    max={50000}
+                    step={1000}
+                    value={draft.video.bitrateKbps}
+                    onChange={(e) =>
+                      update((s) => ({ ...s, video: { ...s.video, bitrateKbps: Number(e.target.value) } }))
+                    }
+                  />
+                  <span className="num">{(draft.video.bitrateKbps / 1000).toFixed(0)} Mbps</span>
+                  <span className="muted small">≈ {formatBytes((draft.video.bitrateKbps * 1000 * 60 * 30) / 8)} per 30 min</span>
+                </div>
               </div>
-              <div>
-                <dt>Clips (never auto-deleted)</dt>
-                <dd>{formatBytes(usage.clipsBytes)}</dd>
+              <div className="checks video-checks">
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={draft.video.skipLoadingScreen}
+                    onChange={(e) => update((s) => ({ ...s, video: { ...s.video, skipLoadingScreen: e.target.checked } }))}
+                  />
+                  Skip the loading screen (start recording when the game clock starts; saves space)
+                </label>
               </div>
-              {usage.freeBytes != null && (
-                <div>
-                  <dt>Free space on drive</dt>
-                  <dd>{formatBytes(usage.freeBytes)}</dd>
+              {videoChanged && <p className="muted small">Video changes apply from the next game.</p>}
+            </section>
+
+            <section className="card">
+              <h2>Audio</h2>
+              <p className="muted small">
+                Game sound is always recorded. Each source is saved on its own track, so you can drop voices when exporting.
+              </p>
+              <div className="checks">
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={draft.audio.recordMic}
+                    onChange={(e) => update((s) => ({ ...s, audio: { ...s.audio, recordMic: e.target.checked } }))}
+                  />
+                  Microphone
+                </label>
+                {draft.audio.recordMic && <MicPicker value={draft.audio.micDevice ?? "default"} onChange={(micDevice) => update((s) => ({ ...s, audio: { ...s.audio, micDevice } }))} />}
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={draft.audio.recordDiscord}
+                    onChange={(e) => update((s) => ({ ...s, audio: { ...s.audio, recordDiscord: e.target.checked } }))}
+                  />
+                  Discord
+                </label>
+              </div>
+              <h3 className="subhead">Track names</h3>
+              <p className="muted small">Shown in the player's audio menu and the clip editor. Leave empty for the default.</p>
+              <div className="track-names">
+                {(["all", "game", "mic", "discord"] as const).map((key) => (
+                  <label key={key}>
+                    <span className="muted small">{TRACK_DEFAULTS[key]}</span>
+                    <input
+                      className="input"
+                      maxLength={40}
+                      placeholder={TRACK_DEFAULTS[key]}
+                      value={draft.audio.trackNames?.[key] ?? ""}
+                      onChange={(e) =>
+                        update((s) => ({
+                          ...s,
+                          audio: { ...s.audio, trackNames: { ...(s.audio.trackNames ?? {}), [key]: e.target.value } },
+                        }))
+                      }
+                    />
+                  </label>
+                ))}
+              </div>
+            </section>
+
+            <section className="card">
+              <h2>Game modes to record</h2>
+              <div className="checks grid">
+                {MODES.map(([key, label]) => (
+                  <label key={key}>
+                    <input
+                      type="checkbox"
+                      checked={draft.modes[key]}
+                      onChange={(e) => update((s) => ({ ...s, modes: { ...s.modes, [key]: e.target.checked } }))}
+                    />
+                    {label}
+                  </label>
+                ))}
+              </div>
+            </section>
+            </>
+          )}
+          {category === "hotkeys" && (
+            <>
+            <section className="card">
+              <h2>Clip hotkey</h2>
+              <p className="muted small">
+                Press the hotkey during a game to keep the moment. The clip is cut from the recording when the game ends,
+                so it costs no performance while playing.
+              </p>
+              <div className="form">
+                <label htmlFor="hk-on">Enabled</label>
+                <div className="checks">
+                  <label>
+                    <input
+                      id="hk-on"
+                      type="checkbox"
+                      checked={draft.hotkey.enabled}
+                      onChange={(e) => update((s) => ({ ...s, hotkey: { ...s.hotkey, enabled: e.target.checked } }))}
+                    />
+                    Use a global hotkey
+                  </label>
+                </div>
+
+                <label>Hotkey</label>
+                <HotkeyInput
+                  value={draft.hotkey.shortcut}
+                  disabled={!draft.hotkey.enabled}
+                  onChange={(shortcut) => update((s) => ({ ...s, hotkey: { ...s.hotkey, shortcut } }))}
+                />
+
+                <label htmlFor="hk-len">Clip length</label>
+                <div className="inline">
+                  <input
+                    id="hk-len"
+                    type="range"
+                    min={10}
+                    max={120}
+                    step={5}
+                    value={draft.hotkey.seconds}
+                    disabled={!draft.hotkey.enabled}
+                    onChange={(e) =>
+                      update((s) => ({ ...s, hotkey: { ...s.hotkey, seconds: Number(e.target.value) } }))
+                    }
+                  />
+                  <span className="num">last {draft.hotkey.seconds}s</span>
+                </div>
+
+                <label htmlFor="mk-on">Marker hotkey</label>
+                <div className="inline">
+                  <label className="check-inline">
+                    <input
+                      id="mk-on"
+                      type="checkbox"
+                      checked={!!draft.hotkey.markerShortcut}
+                      onChange={(e) =>
+                        update((s) => ({ ...s, hotkey: { ...s.hotkey, markerShortcut: e.target.checked ? "Alt+F9" : "" } }))
+                      }
+                    />
+                    On
+                  </label>
+                  {!!draft.hotkey.markerShortcut && (
+                    <HotkeyInput
+                      value={draft.hotkey.markerShortcut}
+                      onChange={(markerShortcut) => update((s) => ({ ...s, hotkey: { ...s.hotkey, markerShortcut } }))}
+                    />
+                  )}
+                </div>
+                <span />
+                <p className="muted small">Drops a marker at that moment, without making a clip. Add a note to it after the game.</p>
+              </div>
+            </section>
+            </>
+          )}
+          {category === "views" && (
+            <>
+            <DefaultFilters value={draft.viewDefaults ?? {}} onChange={(viewDefaults) => update((s) => ({ ...s, viewDefaults }))} />
+            </>
+          )}
+          {category === "app" && (
+            <>
+            <section className="card">
+              <h2>App</h2>
+              <div className="checks">
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={draft.launchAtStartup}
+                    onChange={(e) => update((s) => ({ ...s, launchAtStartup: e.target.checked }))}
+                  />
+                  Launch with Windows (starts in the tray)
+                </label>
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={draft.notifications}
+                    onChange={(e) => update((s) => ({ ...s, notifications: e.target.checked }))}
+                  />
+                  Show notifications (recording started, game saved, clip saved)
+                </label>
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={draft.autoUpdateCheck}
+                    onChange={(e) => update((s) => ({ ...s, autoUpdateCheck: e.target.checked }))}
+                  />
+                  Check for updates automatically (at start and every 6 hours)
+                </label>
+              </div>
+              <p className="muted small">
+                Closing the window keeps Hazuki running in the tray so games are still recorded. Use “Quit Hazuki” in the
+                tray menu to exit.
+              </p>
+            </section>
+            </>
+          )}
+          {category === "storage" && (
+            <>
+            <section className="card">
+              <h2>Storage</h2>
+              <div className="form">
+                <label>Recordings folder</label>
+                <div className="inline">
+                  <code className="path" title={draft.recordingsDir}>
+                    {draft.recordingsDir}
+                  </code>
+                  <button className="btn ghost" onClick={pickFolder}>
+                    Change…
+                  </button>
+                </div>
+
+                <label htmlFor="cap">Keep recordings up to</label>
+                <div className="inline">
+                  <input
+                    id="cap"
+                    className="input num"
+                    type="number"
+                    min={0}
+                    step={10}
+                    value={draft.storage.maxRecordingsGb}
+                    onChange={(e) =>
+                      update((s) => ({
+                        ...s,
+                        storage: { ...s.storage, maxRecordingsGb: Math.max(0, Number(e.target.value) || 0) },
+                      }))
+                    }
+                  />
+                  <span>GB</span>
+                  <span className="muted small">0 = no limit</span>
+                </div>
+
+                <label htmlFor="shrink">Shrink old recordings</label>
+                <div className="inline">
+                  <label className="check-inline">
+                    <input
+                      id="shrink"
+                      type="checkbox"
+                      checked={(draft.storage.shrinkAfterDays ?? 0) > 0}
+                      onChange={(e) =>
+                        update((s) => ({ ...s, storage: { ...s.storage, shrinkAfterDays: e.target.checked ? 14 : 0 } }))
+                      }
+                    />
+                    after
+                  </label>
+                  <input
+                    className="input num"
+                    type="number"
+                    min={1}
+                    max={3650}
+                    disabled={(draft.storage.shrinkAfterDays ?? 0) === 0}
+                    value={draft.storage.shrinkAfterDays || 14}
+                    onChange={(e) =>
+                      update((s) => ({
+                        ...s,
+                        storage: { ...s.storage, shrinkAfterDays: Math.min(3650, Math.max(1, Math.round(Number(e.target.value) || 1))) },
+                      }))
+                    }
+                  />
+                  <span>days</span>
+                </div>
+                <span />
+                <p className="muted small">
+                  Re-encodes older recordings to 720p and 30 fps (usually a quarter of the size or less) so you can keep more
+                  of them before the limit deletes any. Runs in the background, never during a game. Favourites are left
+                  alone.
+                </p>
+              </div>
+
+              {draft.recordingsDir !== initial.recordingsDir && (
+                <p className="muted small">
+                  New games will be saved in the new folder. Existing games stay where they are and won't show in the
+                  library until you move them there.
+                </p>
+              )}
+
+              {usage && (
+                <div className="usage">
+                  <UsageBar usage={usage} capBytes={draft.storage.maxRecordingsGb > 0 ? capBytes : null} />
+                  <dl className="stats">
+                    <div>
+                      <dt>Full recordings</dt>
+                      <dd>
+                        {formatBytes(usage.recordingsBytes)} · {usage.recordingCount} of {usage.gameCount} games
+                      </dd>
+                    </div>
+                    <div>
+                      <dt>Clips (never auto-deleted)</dt>
+                      <dd>{formatBytes(usage.clipsBytes)}</dd>
+                    </div>
+                    {usage.freeBytes != null && (
+                      <div>
+                        <dt>Free space on drive</dt>
+                        <dd>{formatBytes(usage.freeBytes)}</dd>
+                      </div>
+                    )}
+                  </dl>
                 </div>
               )}
-            </dl>
-          </div>
-        )}
-        <p className="muted small">
-          When full recordings exceed the limit, the oldest are deleted first. Favourited games (★), clips and
-          game stats are always kept.
-        </p>
-      </section>
+              <p className="muted small">
+                When full recordings exceed the limit, the oldest are deleted first. Favourited games (★), clips and
+                game stats are always kept.
+              </p>
+            </section>
+            </>
+          )}
+          {category === "cloud" && (
+            <>
+            <CloudSettings draft={draft} update={update} />
+            </>
+          )}
+          {category === "app" && (
+            <>
+            <UpdateSettings recording={recording} />
 
-      <CloudSettings draft={draft} update={update} />
-
-      <UpdateSettings recording={recording} />
-
-      <Troubleshooting />
+            <Troubleshooting />
+            </>
+          )}
+        </div>
+      </div>
     </main>
   );
 }

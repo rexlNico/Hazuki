@@ -36,6 +36,11 @@ pub struct GameStats {
     pub opponent: Option<String>,
     pub rank_before: Option<Vec<crate::rank::RankEntry>>,
     pub rank_after: Option<Vec<crate::rank::RankEntry>>,
+    /// The enemy champion that got the kill, once per death (deaths to
+    /// turrets, minions or monsters are left out).
+    pub killed_by: Vec<String>,
+    /// Every champion on the enemy team.
+    pub enemies: Vec<String>,
 }
 
 impl GameStats {
@@ -76,6 +81,12 @@ impl GameStats {
             opponent: None,
             rank_before: r.rank_before.clone(),
             rank_after: r.rank_after.clone(),
+            killed_by: crate::highlights::moments(r)
+                .into_iter()
+                .filter(|m| m.kind == crate::highlights::MomentKind::Death)
+                .filter_map(|m| m.champion)
+                .collect(),
+            enemies: teams(r).map(|t| t.enemy).unwrap_or_default(),
         }
         .with_matchup(r)
     }
@@ -125,6 +136,61 @@ fn matchup_eog(r: &GameRecord) -> Option<(String, Option<String>)> {
     Some((position, opponent))
 }
 
+/// Champions of both teams, each in lane order (top, jungle, mid, bot, support).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Teams {
+    /// The recording player's team (they are in it).
+    pub ally: Vec<String>,
+    pub enemy: Vec<String>,
+}
+
+const LANE_ORDER: [&str; 5] = ["TOP", "JUNGLE", "MIDDLE", "BOTTOM", "UTILITY"];
+
+/// Sort `(position, champion)` pairs by lane; players without a known lane
+/// (ARAM, Arena, remakes) keep their order after the others.
+fn lane_sorted(mut players: Vec<(Option<String>, String)>) -> Vec<String> {
+    let rank = |p: &Option<String>| p.as_deref().and_then(|p| LANE_ORDER.iter().position(|l| *l == p)).unwrap_or(LANE_ORDER.len());
+    players.sort_by_key(|(p, _)| rank(p));
+    players.into_iter().map(|(_, c)| c).collect()
+}
+
+/// Both teams' champions, from the in-game scoreboard or else the end-of-game stats.
+pub fn teams(r: &GameRecord) -> Option<Teams> {
+    teams_live(r).or_else(|| teams_eog(r))
+}
+
+fn teams_live(r: &GameRecord) -> Option<Teams> {
+    let snapshot = r.live_snapshot.as_ref()?;
+    let me = r.my_player(snapshot)?;
+    let (mut ally, mut enemy) = (Vec::new(), Vec::new());
+    for p in snapshot["allPlayers"].as_array()? {
+        let Some(champion) = p["championName"].as_str().filter(|c| !c.is_empty()) else { continue };
+        let position = p["position"].as_str().filter(|v| !v.is_empty() && *v != "NONE").map(str::to_owned);
+        let side = if p["team"] == me["team"] { &mut ally } else { &mut enemy };
+        side.push((position, champion.to_string()));
+    }
+    (!ally.is_empty()).then(|| Teams { ally: lane_sorted(ally), enemy: lane_sorted(enemy) })
+}
+
+fn teams_eog(r: &GameRecord) -> Option<Teams> {
+    let eog = r.eog_stats.as_ref()?;
+    let my_team = eog["localPlayer"]["teamId"].as_i64()?;
+    let (mut ally, mut enemy) = (Vec::new(), Vec::new());
+    for team in eog["teams"].as_array()? {
+        let mine = team["teamId"].as_i64() == Some(my_team);
+        for p in team["players"].as_array().into_iter().flatten() {
+            let Some(champion) = p["championName"].as_str().filter(|c| !c.is_empty()) else { continue };
+            let position = ["selectedPosition", "detectedTeamPosition"]
+                .iter()
+                .find_map(|k| p[*k].as_str().filter(|v| !v.is_empty() && *v != "NONE" && *v != "INVALID"))
+                .map(str::to_owned);
+            if mine { &mut ally } else { &mut enemy }.push((position, champion.to_string()));
+        }
+    }
+    (!ally.is_empty()).then(|| Teams { ally: lane_sorted(ally), enemy: lane_sorted(enemy) })
+}
+
 fn final_items(items: &Value) -> Vec<u32> {
     items
         .as_array()
@@ -137,6 +203,61 @@ fn final_items(items: &Value) -> Vec<u32> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn counts_deaths_by_champion() {
+        let mut r = GameRecord::new(&json!({}));
+        r.player = Some("Me#EUW".into());
+        r.live_snapshot = Some(json!({"allPlayers": [
+            {"riotId": "Me#EUW", "riotIdGameName": "Me", "summonerName": "Me", "team": "ORDER", "position": "MIDDLE", "championName": "Ahri"},
+            {"riotId": "Foe#EUW", "riotIdGameName": "Foe", "summonerName": "Foe", "team": "CHAOS", "position": "MIDDLE", "championName": "Zed"}
+        ]}));
+        let kill = |id: u64, t: f64, killer: &str| -> crate::live::GameEvent {
+            serde_json::from_value(json!({
+                "EventID": id, "EventName": "ChampionKill", "EventTime": t,
+                "KillerName": killer, "VictimName": "Me", "Assisters": []
+            }))
+            .unwrap()
+        };
+        r.events = vec![kill(1, 100.0, "Foe"), kill(2, 200.0, "Turret_T2_L_03_A"), kill(3, 300.0, "Foe")];
+        let s = GameStats::new(&r);
+        assert_eq!(s.killed_by, ["Zed", "Zed"]);
+        assert_eq!(s.enemies, ["Zed"]);
+    }
+
+    #[test]
+    fn orders_both_teams_by_lane() {
+        let mut r = GameRecord::new(&json!({}));
+        r.player = Some("Me#EUW".into());
+        r.live_snapshot = Some(json!({"allPlayers": [
+            {"riotId": "Me#EUW", "team": "ORDER", "position": "MIDDLE", "championName": "Ahri"},
+            {"riotId": "A#EUW", "team": "ORDER", "position": "UTILITY", "championName": "Thresh"},
+            {"riotId": "B#EUW", "team": "ORDER", "position": "TOP", "championName": "Garen"},
+            {"riotId": "C#EUW", "team": "CHAOS", "position": "BOTTOM", "championName": "Jinx"},
+            {"riotId": "D#EUW", "team": "CHAOS", "position": "", "championName": "Lux"},
+            {"riotId": "E#EUW", "team": "CHAOS", "position": "JUNGLE", "championName": "Vi"}
+        ]}));
+        let t = teams(&r).unwrap();
+        assert_eq!(t.ally, ["Garen", "Ahri", "Thresh"]);
+        assert_eq!(t.enemy, ["Vi", "Jinx", "Lux"]);
+
+        // No scoreboard: the end-of-game block.
+        r.live_snapshot = None;
+        r.eog_stats = Some(json!({
+            "localPlayer": {"teamId": 100},
+            "teams": [
+                {"teamId": 100, "players": [
+                    {"championName": "Ahri", "selectedPosition": "MIDDLE"},
+                    {"championName": "Garen", "selectedPosition": "TOP"}]},
+                {"teamId": 200, "players": [
+                    {"championName": "Zed", "selectedPosition": "MIDDLE"},
+                    {"championName": "Darius", "detectedTeamPosition": "TOP"}]}
+            ]
+        }));
+        let t = teams(&r).unwrap();
+        assert_eq!(t.ally, ["Garen", "Ahri"]);
+        assert_eq!(t.enemy, ["Darius", "Zed"]);
+    }
+
     use super::*;
     use serde_json::json;
 

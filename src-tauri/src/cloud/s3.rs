@@ -71,14 +71,27 @@ impl S3Target {
         Ok(())
     }
 
-    pub async fn download(&self, remote: &str, local: &Path) -> Result<()> {
+    pub async fn download(&self, remote: &str, local: &Path, progress: Progress, control: &UploadControl) -> Result<()> {
+        use futures_util::StreamExt;
         use tokio::io::AsyncWriteExt;
+        let key = self.key(remote);
+        let total = match self.bucket.head_object(&key).await {
+            Ok((head, _)) => head.content_length.unwrap_or(0).max(0) as u64,
+            Err(e) => bail!("the file is not in the bucket ({e})"),
+        };
+        let mut stream = self.bucket.get_object_stream(&key).await.context("S3 download failed")?;
         let mut file = tokio::fs::File::create(local).await?;
-        self.bucket
-            .get_object_to_writer(self.key(remote), &mut file)
-            .await
-            .context("S3 download failed")?;
+        let mut done = 0u64;
+        progress(0, total);
+        while let Some(chunk) = stream.next().await {
+            let chunk = chunk.context("download interrupted")?;
+            control.acquire(chunk.len()).await?;
+            file.write_all(&chunk).await?;
+            done += chunk.len() as u64;
+            progress(done, total.max(done));
+        }
         file.flush().await?;
+        progress(done, done);
         Ok(())
     }
 

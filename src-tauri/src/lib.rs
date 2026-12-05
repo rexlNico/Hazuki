@@ -77,6 +77,8 @@ struct GameSummary {
     /// Game notes and marker texts, for searching.
     notes: String,
     marker_count: usize,
+    /// Both teams' champions in lane order.
+    teams: Option<stats::Teams>,
 }
 
 impl GameSummary {
@@ -103,6 +105,7 @@ impl GameSummary {
                 .collect::<Vec<_>>()
                 .join("\n"),
             marker_count: r.markers.len(),
+            teams: stats::teams(&r),
             id: r.id,
             started_at: r.started_at,
             ended_at: r.ended_at,
@@ -526,6 +529,7 @@ fn uploads_clear_finished(uploads: State<'_, Arc<uploads::Uploads>>) {
 /// (`video.mp4`, `game.json`, `clips/<file>`); empty = the whole game folder.
 #[tauri::command]
 async fn delete_cloud(
+    app: tauri::AppHandle,
     root: State<'_, RecordingsRoot>,
     uploads: State<'_, Arc<uploads::Uploads>>,
     id: String,
@@ -534,9 +538,13 @@ async fn delete_cloud(
     if !valid_id(&id) || paths.iter().any(|p| p.contains("..") || p.contains('\\')) {
         return Err("invalid cloud path".into());
     }
-    // Don't race an upload of the same files.
+    // Don't race an upload or download of the same files.
+    let downloads = app.try_state::<uploads::Downloads>();
     for path in &paths {
         uploads.stop(&id, path);
+        if let Some(d) = &downloads {
+            d.0.stop(&id, path);
+        }
     }
     if paths.is_empty() && uploads.is_pending(&id) {
         return Err("Stop this game's uploads first".into());
@@ -546,24 +554,51 @@ async fn delete_cloud(
     Ok(())
 }
 
-/// Download a backed-up file (`video.mp4`, `clips/<file>`) back to this PC.
+/// Queue a download of a backed-up file (`video.mp4`, `clips/<file>`) back to this PC.
 #[tauri::command]
-async fn download_cloud(root: State<'_, RecordingsRoot>, id: String, path: String) -> Result<(), String> {
+fn download_cloud(
+    root: State<'_, RecordingsRoot>,
+    downloads: State<'_, uploads::Downloads>,
+    id: String,
+    path: String,
+) -> Result<(), String> {
     if !valid_id(&id) || path.contains("..") || path.contains('\\') {
         return Err("invalid cloud path".into());
     }
-    static BUSY: Mutex<Vec<String>> = Mutex::new(Vec::new());
-    let key = format!("{id}/{path}");
-    {
-        let mut busy = BUSY.lock().unwrap();
-        if busy.contains(&key) {
-            return Err("already downloading".into());
-        }
-        busy.push(key.clone());
+    if !root.0.get().cloud.enabled() {
+        return Err("Set up cloud storage in Settings first".into());
     }
-    let result = uploads::download_remote(&root.0, &id, &path).await.map_err(|e| format!("{e:#}"));
-    BUSY.lock().unwrap().retain(|k| k != &key);
-    result
+    let record = load_record(&root.path(), &id)?;
+    if !record.uploaded.iter().any(|u| u.path == path) {
+        return Err("this file is not in the cloud".into());
+    }
+    downloads.0.enqueue_download(&id, &path);
+    Ok(())
+}
+
+#[tauri::command]
+fn download_statuses(downloads: State<'_, uploads::Downloads>) -> Vec<uploads::UploadStatus> {
+    downloads.0.statuses()
+}
+
+#[tauri::command]
+fn download_queue(downloads: State<'_, uploads::Downloads>) -> uploads::QueueView {
+    downloads.0.view()
+}
+
+#[tauri::command]
+fn download_stop(downloads: State<'_, uploads::Downloads>, game: String, path: String) {
+    downloads.0.stop(&game, &path);
+}
+
+#[tauri::command]
+fn downloads_set_paused(downloads: State<'_, uploads::Downloads>, paused: bool) {
+    downloads.0.set_paused(paused);
+}
+
+#[tauri::command]
+fn downloads_clear_finished(downloads: State<'_, uploads::Downloads>) {
+    downloads.0.clear_finished();
 }
 
 /// Store the app password / secret key in the Windows Credential Manager.
@@ -629,6 +664,9 @@ async fn save_settings(
         recorder.lock().unwrap().set_config(settings.recorder_config());
         if let Some(uploads) = app.try_state::<Arc<uploads::Uploads>>() {
             uploads.set_limit_mbps(settings.cloud.max_upload_mbps);
+        }
+        if let Some(downloads) = app.try_state::<uploads::Downloads>() {
+            downloads.0.set_limit_mbps(settings.cloud.max_download_mbps);
         }
         // A lower cap may require cleanup right away.
         let keep = |game: &str| {
@@ -768,22 +806,22 @@ fn montage_action(root: State<'_, RecordingsRoot>, file: String, action: String)
     }
 }
 
-/// Preview image of a game (`clip` empty) or clip; `None` when there's nothing to grab from.
+/// Preview image of a clip; `None` when there's nothing to grab from.
 #[tauri::command]
 async fn thumbnail(
     root: State<'_, RecordingsRoot>,
     ffmpeg: State<'_, FfmpegState>,
     id: String,
-    clip: Option<String>,
+    clip: String,
 ) -> Result<Option<String>, String> {
-    if !valid_id(&id) || clip.as_deref().is_some_and(|c| c.contains(['/', '\\']) || c.contains("..")) {
+    if !valid_id(&id) || clip.contains(['/', '\\']) || clip.contains("..") {
         return Err("invalid thumbnail request".into());
     }
     let (root, ffmpeg) = (root.path(), ffmpeg.0.clone());
     blocking(move || {
         let Some(ffmpeg) = ffmpeg else { return Ok(None) };
         let record = load_record(&root, &id).map_err(anyhow::Error::msg)?;
-        let path = thumbs::thumbnail(&ffmpeg, &root, &record, clip.as_deref())?;
+        let path = thumbs::thumbnail(&ffmpeg, &root, &record, &clip)?;
         Ok(path.map(|p| p.display().to_string()))
     })
     .await
@@ -888,7 +926,14 @@ pub fn run() {
             if let Some(dir) = queue_file.parent() {
                 std::fs::create_dir_all(dir)?;
             }
-            app.manage(uploads::Uploads::start(app.handle().clone(), store.clone(), queue_file));
+            let download_file = queue_file.with_file_name("download-queue.json");
+            app.manage(uploads::Uploads::start(app.handle().clone(), store.clone(), queue_file, uploads::Direction::Upload));
+            app.manage(uploads::Downloads(uploads::Uploads::start(
+                app.handle().clone(),
+                store.clone(),
+                download_file,
+                uploads::Direction::Download,
+            )));
 
             update_check::spawn(app.handle().clone(), store.clone());
             if let Some(ffmpeg) = &ffmpeg {
@@ -957,6 +1002,11 @@ pub fn run() {
             uploads_clear_finished,
             delete_cloud,
             download_cloud,
+            download_statuses,
+            download_queue,
+            download_stop,
+            downloads_set_paused,
+            downloads_clear_finished,
             set_cloud_secret,
             has_cloud_secret,
             test_cloud,

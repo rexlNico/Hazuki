@@ -85,6 +85,8 @@ pub struct CloudSettings {
     pub pause_while_playing: bool,
     /// Upload speed limit in Mbit/s; 0 = unlimited.
     pub max_upload_mbps: f64,
+    /// Download speed limit in Mbit/s; 0 = unlimited.
+    pub max_download_mbps: f64,
 }
 
 impl Default for CloudSettings {
@@ -97,6 +99,7 @@ impl Default for CloudSettings {
             auto_upload_recordings: false,
             pause_while_playing: true,
             max_upload_mbps: 0.0,
+            max_download_mbps: 0.0,
         }
     }
 }
@@ -109,6 +112,9 @@ impl CloudSettings {
     pub fn validate(&self) -> Result<()> {
         if !(self.max_upload_mbps >= 0.0 && self.max_upload_mbps.is_finite()) {
             bail!("upload limit must be 0 (unlimited) or more");
+        }
+        if !(self.max_download_mbps >= 0.0 && self.max_download_mbps.is_finite()) {
+            bail!("download limit must be 0 (unlimited) or more");
         }
         match self.provider {
             CloudProvider::None => {}
@@ -202,11 +208,12 @@ impl CloudTarget {
         }
     }
 
-    /// Download `<base>/<remote>` to `local` (overwritten).
-    pub async fn download(&self, remote: &str, local: &Path) -> Result<()> {
+    /// Download `<base>/<remote>` to `local` (overwritten), honouring the
+    /// control's speed limit, pause and stop.
+    pub async fn download(&self, remote: &str, local: &Path, progress: Progress, control: &UploadControl) -> Result<()> {
         match self {
-            Self::Nextcloud(n) => n.download(remote, local).await,
-            Self::S3(s) => s.download(remote, local).await,
+            Self::Nextcloud(n) => n.download(remote, local, progress, control).await,
+            Self::S3(s) => s.download(remote, local, progress, control).await,
         }
     }
 

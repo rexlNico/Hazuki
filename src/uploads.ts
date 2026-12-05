@@ -1,43 +1,46 @@
 import { useEffect, useState } from "react";
-import { getSettings, onUpload, uploadQueue, uploadStatuses, type QueueView, type UploadStatus } from "./api";
+import { getSettings, onTransfer, transfers, type Direction, type QueueView, type UploadStatus } from "./api";
 
 const key = (game: string, path: string) => `${game}|${path}`;
 
-/** Live status of every upload this session, keyed by `game|path`. */
-export function useUploads(): Map<string, UploadStatus> {
+/** Live status of every upload (or download) this session, keyed by `game|path`. */
+export function useTransfers(direction: Direction): Map<string, UploadStatus> {
   const [map, setMap] = useState<Map<string, UploadStatus>>(new Map());
 
   useEffect(() => {
-    uploadStatuses()
-      .then((list) => setMap(new Map(list.map((s) => [key(s.game, s.path), s]))))
-      .catch(() => {});
-    const unlisten = onUpload((s) => {
+    const reload = () =>
+      transfers[direction]
+        .statuses()
+        .then((list) => setMap(new Map(list.map((s) => [key(s.game, s.path), s]))))
+        .catch(() => {});
+    reload();
+    const unlisten = onTransfer(direction, (s) => {
       if (s) setMap((m) => new Map(m).set(key(s.game, s.path), s));
       // Bulk change (history cleared, cloud copy deleted): reload everything.
-      else
-        uploadStatuses()
-          .then((list) => setMap(new Map(list.map((x) => [key(x.game, x.path), x]))))
-          .catch(() => {});
+      else reload();
     });
     return () => {
       unlisten.then((fn) => fn());
     };
-  }, []);
+  }, [direction]);
 
   return map;
 }
 
-/** The full queue (running, queued, history), refreshed on every upload event. */
-export function useQueue(): [QueueView | null, () => void] {
+export const useUploads = () => useTransfers("upload");
+export const useDownloads = () => useTransfers("download");
+
+/** The full queue (running, queued, history), refreshed on every event. */
+export function useQueue(direction: Direction): [QueueView | null, () => void] {
   const [view, setView] = useState<QueueView | null>(null);
   const refresh = () => {
-    uploadQueue().then(setView).catch(() => {});
+    transfers[direction].queue().then(setView).catch(() => {});
   };
   useEffect(() => {
     refresh();
-    // Progress events arrive every ~0.5 s per upload; coalesce refetches.
+    // Progress events arrive every ~0.5 s per transfer; coalesce refetches.
     let pending: number | undefined;
-    const unlisten = onUpload(() => {
+    const unlisten = onTransfer(direction, () => {
       if (pending === undefined) {
         pending = window.setTimeout(() => {
           pending = undefined;
@@ -49,11 +52,12 @@ export function useQueue(): [QueueView | null, () => void] {
       window.clearTimeout(pending);
       unlisten.then((fn) => fn());
     };
-  }, []);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [direction]);
   return [view, refresh];
 }
 
-/** Whether a cloud provider is configured (upload buttons are hidden otherwise). */
+/** Whether a cloud provider is configured (cloud buttons are hidden otherwise). */
 export function useCloudEnabled(recheck?: unknown): boolean {
   const [enabled, setEnabled] = useState(false);
   useEffect(() => {

@@ -142,7 +142,7 @@ pub struct Cancelled;
 
 impl std::fmt::Display for Cancelled {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("upload stopped")
+        f.write_str("transfer stopped")
     }
 }
 

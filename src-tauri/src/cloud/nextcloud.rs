@@ -147,7 +147,7 @@ impl Nextcloud {
     }
 
     /// `GET` a file into `local`.
-    pub async fn download(&self, remote: &str, local: &Path) -> Result<()> {
+    pub async fn download(&self, remote: &str, local: &Path, progress: Progress, control: &UploadControl) -> Result<()> {
         use tokio::io::AsyncWriteExt;
         let url = self.files_url(remote).await?;
         let mut res = self.request(Method::GET, &url).send().await.context("cannot reach Nextcloud")?;
@@ -156,11 +156,18 @@ impl Nextcloud {
             s if !s.is_success() => bail!("download failed: {s}"),
             _ => {}
         }
+        let total = res.content_length().unwrap_or(0);
         let mut file = tokio::fs::File::create(local).await?;
+        let mut done = 0u64;
+        progress(0, total);
         while let Some(chunk) = res.chunk().await.context("download interrupted")? {
+            control.acquire(chunk.len()).await?;
             file.write_all(&chunk).await?;
+            done += chunk.len() as u64;
+            progress(done, total.max(done));
         }
         file.flush().await?;
+        progress(done, done);
         Ok(())
     }
 
@@ -428,10 +435,17 @@ mod tests {
             .await;
         let nc = Nextcloud::new(&settings(&server.uri()), "app-pass").unwrap();
         let out = temp_file("download-target", 0);
-        nc.download("g1/clips/a.mp4", &out).await.unwrap();
+        let (progress, seen) = recorder();
+        let control = crate::cloud::control::test_control();
+        nc.download("g1/clips/a.mp4", &out, progress.clone(), &control).await.unwrap();
         assert_eq!(std::fs::read(&out).unwrap(), vec![7u8; 3000]);
-        let err = nc.download("g1/video.mp4", &out).await.unwrap_err();
+        assert_eq!(seen.lock().unwrap().last(), Some(&(3000, 3000)));
+        let err = nc.download("g1/video.mp4", &out, progress, &control).await.unwrap_err();
         assert!(err.to_string().contains("no longer in the cloud"));
+        // Stopped by the user: the download ends with "cancelled".
+        control.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        let err = nc.download("g1/clips/a.mp4", &out, recorder().0, &control).await.unwrap_err();
+        assert!(crate::cloud::control::is_cancelled(&err));
         let _ = std::fs::remove_file(out);
     }
 

@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { DATES, RESULTS, type DateFilter, type ResultFilter } from "../viewOptions";
 import { ChampionIcon } from "./Icons";
-import Thumb from "./Thumb";
 import { Cloud, CloudCheck, CloudOff, StickyNote } from "lucide-react";
 import { useCloudEnabled } from "../uploads";
 import {
@@ -195,8 +194,8 @@ export default function Library({ status, onOpen }: { status: Status | null; onO
           </label>
           <input
             type="search"
-            className="search"
-            placeholder="Search notes, champions…"
+            className="input search"
+            placeholder="Search champions, notes…"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
           />
@@ -219,7 +218,6 @@ export default function Library({ status, onOpen }: { status: Status | null; onO
                 </button>
                 <button className="game-row" onClick={() => onOpen(g.id)}>
                   <span className={`result-bar ${g.result === "Win" ? "win" : g.result === "Lose" ? "loss" : ""}`} />
-                  <Thumb id={g.id} width={96} />
                   <ChampionIcon name={g.champion} size={40} />
                   <span className="game-main">
                     <strong>
@@ -232,6 +230,7 @@ export default function Library({ status, onOpen }: { status: Status | null; onO
                       {queueName(g.queueId)} · {new Date(g.startedAt).toLocaleString()}
                     </span>
                   </span>
+                  <TeamComps game={g} />
                   <span className="kda">
                     {g.kills ?? "–"} / <span className="deaths">{g.deaths ?? "–"}</span> / {g.assists ?? "–"}
                   </span>
@@ -289,10 +288,31 @@ function CloudStatus({ game: g }: { game: GameSummary }) {
   );
 }
 
-/** Every word of the search appears in the champion, queue or notes. */
+/** Every word of the search appears in the champion, queue, notes or either team. */
 function matches(g: GameSummary, search: string): boolean {
   const words = search.toLowerCase().split(/\s+/).filter(Boolean);
   if (words.length === 0) return true;
-  const text = `${g.champion ?? ""} ${queueName(g.queueId)} ${g.notes}`.toLowerCase();
+  const players = [...(g.teams?.ally ?? []), ...(g.teams?.enemy ?? [])].join(" ");
+  const text = `${g.champion ?? ""} ${queueName(g.queueId)} ${g.notes} ${players}`.toLowerCase();
   return words.every((w) => text.includes(w));
+}
+
+/** Both teams' champions in lane order: your team on top, the enemy below. */
+function TeamComps({ game }: { game: GameSummary }) {
+  if (!game.teams || (game.teams.ally.length <= 1 && game.teams.enemy.length === 0)) return <span />;
+  const row = (list: string[], side: "ally" | "enemy") => (
+    <span className={`team-row ${side}`} aria-label={side === "ally" ? "Your team" : "Enemy team"}>
+      {list.map((c, i) => (
+        <span key={i} className={`team-champ ${side === "ally" && c === game.champion ? "me" : ""}`} title={c}>
+          <ChampionIcon name={c} size={20} />
+        </span>
+      ))}
+    </span>
+  );
+  return (
+    <span className="teams">
+      {row(game.teams.ally, "ally")}
+      {row(game.teams.enemy, "enemy")}
+    </span>
+  );
 }

@@ -4,7 +4,7 @@ import { ChampionIcon } from "./Icons";
 import Thumb from "./Thumb";
 import VideoPlayer from "./VideoPlayer";
 import CloudButton from "./CloudButton";
-import { uploadOf, useCloudEnabled, useUploads } from "../uploads";
+import { uploadOf, useCloudEnabled, useDownloads, useUploads } from "../uploads";
 import {
   clipSrc,
   copyClip,
@@ -81,6 +81,7 @@ export default function ClipsPage({ onOpenGame }: { onOpenGame: (id: string) => 
   const video = useRef<HTMLVideoElement>(null);
   const cloudEnabled = useCloudEnabled();
   const uploads = useUploads();
+  const downloads = useDownloads();
 
   const reload = useCallback(() => {
     listClips()
@@ -263,10 +264,8 @@ export default function ClipsPage({ onOpenGame }: { onOpenGame: (id: string) => 
                 reload();
               }}
               local={!remote}
-              onDownload={async () => {
-                await downloadCloud(id, path);
-                reload();
-              }}
+              onDownload={() => downloadCloud(id, path)}
+              download={uploadOf(downloads, id, path)}
             />
           )}
           {!remote && (
@@ -370,6 +369,7 @@ export default function ClipsPage({ onOpenGame }: { onOpenGame: (id: string) => 
             <div className="montage-controls">
               <input
                 type="text"
+                className="input"
                 placeholder="Montage title"
                 value={title}
                 maxLength={60}

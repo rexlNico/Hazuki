@@ -1,6 +1,7 @@
-//! Background upload queue.
+//! Background transfer queues: one for uploads to the cloud and one for
+//! downloads back to this PC.
 //!
-//! One upload runs at a time, in queue order. The queue can be paused and
+//! Each queue runs one transfer at a time, in queue order. The queue can be paused and
 //! resumed (the running upload holds in place), single items stopped or
 //! retried, and a speed limit applied live. Pending items are saved to disk
 //! and resumed on the next start. Finished uploads are recorded in the game's
@@ -26,6 +27,26 @@ use crate::settings::SettingsStore;
 use crate::watcher::SharedStatus;
 
 pub const EVT_UPLOAD: &str = "hazuki://upload";
+pub const EVT_DOWNLOAD: &str = "hazuki://download";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Direction {
+    Upload,
+    Download,
+}
+
+impl Direction {
+    fn noun(self) -> &'static str {
+        match self {
+            Self::Upload => "upload",
+            Self::Download => "download",
+        }
+    }
+}
+
+/// The download queue (managed apart from the upload queue's `Arc<Uploads>`).
+pub struct Downloads(pub Arc<Uploads>);
 const RETRY_DELAYS: [Duration; 2] = [Duration::from_secs(15), Duration::from_secs(90)];
 const PROGRESS_EVERY: Duration = Duration::from_millis(500);
 /// Finished/failed/stopped items kept in the list.
@@ -63,6 +84,7 @@ impl UploadState {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UploadStatus {
+    pub direction: Direction,
     pub game: String,
     pub path: String,
     pub state: UploadState,
@@ -102,6 +124,7 @@ struct State {
 }
 
 pub struct Uploads {
+    direction: Direction,
     app: AppHandle,
     settings: Arc<SettingsStore>,
     bandwidth: Arc<Bandwidth>,
@@ -110,12 +133,29 @@ pub struct Uploads {
     queue_file: PathBuf,
 }
 
-fn blank(game: &str, path: &str, state: UploadState) -> UploadStatus {
-    UploadStatus { game: game.into(), path: path.into(), state, sent: 0, total: 0, error: None, hold: None }
-}
 
 impl Uploads {
-    pub fn start(app: AppHandle, settings: Arc<SettingsStore>, queue_file: PathBuf) -> Arc<Self> {
+    fn blank(&self, game: &str, path: &str, state: UploadState) -> UploadStatus {
+        UploadStatus {
+            direction: self.direction,
+            game: game.into(),
+            path: path.into(),
+            state,
+            sent: 0,
+            total: 0,
+            error: None,
+            hold: None,
+        }
+    }
+
+    fn event(&self) -> &'static str {
+        match self.direction {
+            Direction::Upload => EVT_UPLOAD,
+            Direction::Download => EVT_DOWNLOAD,
+        }
+    }
+
+    pub fn start(app: AppHandle, settings: Arc<SettingsStore>, queue_file: PathBuf, direction: Direction) -> Arc<Self> {
         let gaming = {
             let (app, settings) = (app.clone(), settings.clone());
             move || {
@@ -123,8 +163,14 @@ impl Uploads {
                     && app.try_state::<SharedStatus>().is_some_and(|s| s.0.lock().unwrap().recording)
             }
         };
-        let bandwidth = Bandwidth::new(settings.get().cloud.max_upload_mbps, gaming);
+        let cloud = settings.get().cloud;
+        let limit = match direction {
+            Direction::Upload => cloud.max_upload_mbps,
+            Direction::Download => cloud.max_download_mbps,
+        };
+        let bandwidth = Bandwidth::new(limit, gaming);
         let uploads = Arc::new(Self {
+            direction,
             app,
             settings,
             bandwidth,
@@ -144,11 +190,11 @@ impl Uploads {
         let Ok(jobs) = serde_json::from_slice::<Vec<Job>>(&bytes) else { return };
         let mut state = self.state.lock().unwrap();
         for job in jobs {
-            state.statuses.push(blank(&job.game, &job.path, UploadState::Queued));
+            state.statuses.push(self.blank(&job.game, &job.path, UploadState::Queued));
             state.queue.push_back(job);
         }
         if !state.queue.is_empty() {
-            log::info!("resuming {} pending upload(s)", state.queue.len());
+            log::info!("resuming {} pending {}(s)", state.queue.len(), self.direction.noun());
         }
     }
 
@@ -165,7 +211,7 @@ impl Uploads {
     // ---- status updates ---------------------------------------------------
 
     fn publish(&self, status: UploadStatus) {
-        let _ = self.app.emit(EVT_UPLOAD, &status);
+        let _ = self.app.emit(self.event(), &status);
         let mut state = self.state.lock().unwrap();
         state.statuses.retain(|s| !(s.game == status.game && s.path == status.path));
         state.statuses.push(status);
@@ -197,8 +243,13 @@ impl Uploads {
             state.queue.push_back(job);
             self.persist(&state);
         }
-        self.publish(blank(game, &path, UploadState::Queued));
+        self.publish(self.blank(game, &path, UploadState::Queued));
         self.wake.notify_one();
+    }
+
+    /// Queue a download of a backed-up file (`video.mp4`, `clips/<file>`).
+    pub fn enqueue_download(&self, game: &str, path: &str) {
+        self.enqueue(game, path.to_string());
     }
 
     /// Queue a game's full recording and its data file.
@@ -234,7 +285,7 @@ impl Uploads {
             before != state.queue.len()
         };
         if removed {
-            self.publish(blank(game, path, UploadState::Stopped));
+            self.publish(self.blank(game, path, UploadState::Stopped));
         }
     }
 
@@ -246,7 +297,7 @@ impl Uploads {
         // Re-broadcast queued items so their state ("paused"/"queued") updates.
         let queued: Vec<Job> = self.state.lock().unwrap().queue.iter().cloned().collect();
         for job in queued {
-            let mut s = blank(&job.game, &job.path, if paused { UploadState::Paused } else { UploadState::Queued });
+            let mut s = self.blank(&job.game, &job.path, if paused { UploadState::Paused } else { UploadState::Queued });
             s.hold = paused.then_some("user");
             self.publish(s);
         }
@@ -262,12 +313,12 @@ impl Uploads {
         self.state.lock().unwrap().statuses.retain(|s| {
             !(s.game == game && !s.state.is_pending() && (paths.is_empty() || paths.contains(&s.path)))
         });
-        let _ = self.app.emit(EVT_UPLOAD, ());
+        let _ = self.app.emit(self.event(), ());
     }
 
     pub fn clear_finished(&self) {
         self.state.lock().unwrap().statuses.retain(|s| s.state.is_pending());
-        let _ = self.app.emit(EVT_UPLOAD, ());
+        let _ = self.app.emit(self.event(), ());
     }
 
     pub fn view(&self) -> QueueView {
@@ -278,7 +329,7 @@ impl Uploads {
                 .iter()
                 .find(|s| s.game == job.game && s.path == job.path)
                 .cloned()
-                .unwrap_or_else(|| blank(&job.game, &job.path, UploadState::Queued))
+                .unwrap_or_else(|| self.blank(&job.game, &job.path, UploadState::Queued))
         };
         let mut items: Vec<UploadStatus> = state.current.iter().map(|c| find(&c.job)).collect();
         items.extend(state.queue.iter().map(find));
@@ -328,8 +379,8 @@ async fn worker(uploads: Arc<Uploads>) {
                 Ok(()) => break None,
                 Err(e) if control::is_cancelled(&e) => break Some((UploadState::Stopped, None)),
                 Err(e) if attempt < RETRY_DELAYS.len() => {
-                    log::warn!("upload {}/{} failed (will retry): {e:#}", job.game, job.path);
-                    let mut s = blank(&job.game, &job.path, UploadState::Queued);
+                    log::warn!("{} {}/{} failed (will retry): {e:#}", uploads.direction.noun(), job.game, job.path);
+                    let mut s = uploads.blank(&job.game, &job.path, UploadState::Queued);
                     s.error = Some(format!("Retrying: {e:#}"));
                     uploads.publish(s);
                     let deadline = Instant::now() + RETRY_DELAYS[attempt];
@@ -342,14 +393,14 @@ async fn worker(uploads: Arc<Uploads>) {
                     attempt += 1;
                 }
                 Err(e) => {
-                    log::warn!("upload {}/{} failed: {e:#}", job.game, job.path);
+                    log::warn!("{} {}/{} failed: {e:#}", uploads.direction.noun(), job.game, job.path);
                     break Some((UploadState::Failed, Some(format!("{e:#}"))));
                 }
             }
         };
         uploads.finish_current();
         if let Some((state, error)) = outcome {
-            let mut s = blank(&job.game, &job.path, state);
+            let mut s = uploads.blank(&job.game, &job.path, state);
             s.error = error;
             uploads.publish(s);
         }
@@ -360,8 +411,18 @@ async fn run_job(uploads: &Arc<Uploads>, job: &Job, cancel: &Arc<AtomicBool>) ->
     let config = uploads.settings.get();
     let root = config.recordings_dir.clone();
     let local: PathBuf = root.join(&job.game).join(job.path.replace('/', std::path::MAIN_SEPARATOR_STR));
-    if !local.is_file() {
-        anyhow::bail!("{} no longer exists locally", job.path);
+    match uploads.direction {
+        Direction::Upload if !local.is_file() => anyhow::bail!("{} no longer exists locally", job.path),
+        Direction::Upload => {}
+        Direction::Download => {
+            let record: GameRecord = serde_json::from_slice(&std::fs::read(root.join(&job.game).join(RECORD_FILE))?)?;
+            if !record.uploaded.iter().any(|u| u.path == job.path) {
+                anyhow::bail!("this file is not in the cloud");
+            }
+            if local.is_file() {
+                anyhow::bail!("the file is already on this PC");
+            }
+        }
     }
     let target = CloudTarget::from_settings(&config.cloud)?;
 
@@ -375,11 +436,12 @@ async fn run_job(uploads: &Arc<Uploads>, job: &Job, cancel: &Arc<AtomicBool>) ->
             }
             p.0 = Instant::now();
             let (state, hold) = match p.3 {
+                // "uploading" = transferring, in either direction.
                 Hold::None => (UploadState::Uploading, None),
                 Hold::User => (UploadState::Paused, Some("user")),
                 Hold::Game => (UploadState::Paused, Some("game")),
             };
-            let mut s = blank(&job.game, &job.path, state);
+            let mut s = uploads.blank(&job.game, &job.path, state);
             (s.sent, s.total, s.hold) = (p.1, p.2, hold);
             uploads.publish(s);
         }
@@ -410,65 +472,53 @@ async fn run_job(uploads: &Arc<Uploads>, job: &Job, cancel: &Arc<AtomicBool>) ->
 
     publish_progress(true);
     let remote = format!("{}/{}", job.game, job.path);
-    target.upload(&local, &remote, progress, &control).await?;
-
-    let provider = config.cloud.provider;
-    let (path, game) = (job.path.clone(), job.game.clone());
-    let record_root = root.clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        clips::update_record(&record_root, &game, |r| {
-            r.uploaded.retain(|u| u.path != path);
-            r.uploaded.push(UploadedFile { path, provider, uploaded_at: Utc::now() });
-            Ok(())
-        })
-    })
-    .await??;
+    match uploads.direction {
+        Direction::Upload => {
+            target.upload(&local, &remote, progress, &control).await?;
+            let provider = config.cloud.provider;
+            let (path, game) = (job.path.clone(), job.game.clone());
+            let record_root = root.clone();
+            tauri::async_runtime::spawn_blocking(move || {
+                clips::update_record(&record_root, &game, |r| {
+                    r.uploaded.retain(|u| u.path != path);
+                    r.uploaded.push(UploadedFile { path, provider, uploaded_at: Utc::now() });
+                    Ok(())
+                })
+            })
+            .await??;
+        }
+        Direction::Download => {
+            if let Some(dir) = local.parent() {
+                std::fs::create_dir_all(dir)?;
+            }
+            // Download next to it, then move into place, so a broken download
+            // never looks like a complete file.
+            let partial = local.with_extension("download");
+            if let Err(e) = target.download(&remote, &partial, progress, &control).await {
+                let _ = std::fs::remove_file(&partial);
+                return Err(e);
+            }
+            std::fs::rename(&partial, &local)?;
+            let (path, game) = (job.path.clone(), job.game.clone());
+            let record_root = root.clone();
+            tauri::async_runtime::spawn_blocking(move || {
+                clips::update_record(&record_root, &game, |r| {
+                    if r.video_file.as_deref() == Some(path.as_str()) {
+                        r.video_removed = false;
+                    }
+                    Ok(())
+                })
+            })
+            .await??;
+            let _ = uploads.app.emit(crate::watcher::EVT_GAME_SAVED, &job.game);
+        }
+    }
 
     let size = std::fs::metadata(&local).map(|m| m.len()).unwrap_or(0);
-    let mut done = blank(&job.game, &job.path, UploadState::Done);
+    let mut done = uploads.blank(&job.game, &job.path, UploadState::Done);
     (done.sent, done.total) = (size, size);
     uploads.publish(done);
-    log::info!("uploaded {remote}");
-    Ok(())
-}
-
-/// Copy a backed-up file (`video.mp4`, `clips/<file>`) from the cloud back
-/// into the game folder. Only for files that are missing on this PC.
-pub async fn download_remote(settings: &SettingsStore, game: &str, path: &str) -> Result<()> {
-    let config = settings.get();
-    let root = config.recordings_dir.clone();
-    let record: GameRecord = serde_json::from_slice(&std::fs::read(root.join(game).join(RECORD_FILE))?)?;
-    if !record.uploaded.iter().any(|u| u.path == path) {
-        anyhow::bail!("this file is not in the cloud");
-    }
-    let local = root.join(game).join(path.replace('/', std::path::MAIN_SEPARATOR_STR));
-    if local.is_file() {
-        anyhow::bail!("the file is already on this PC");
-    }
-    if let Some(dir) = local.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
-    let target = CloudTarget::from_settings(&config.cloud)?;
-    // Download next to it, then move into place, so a broken download never
-    // looks like a complete file.
-    let partial = local.with_extension("download");
-    if let Err(e) = target.download(&format!("{game}/{path}"), &partial).await {
-        let _ = std::fs::remove_file(&partial);
-        return Err(e);
-    }
-    std::fs::rename(&partial, &local)?;
-    log::info!("downloaded {game}/{path} from the cloud");
-
-    let (game, path) = (game.to_string(), path.to_string());
-    tauri::async_runtime::spawn_blocking(move || {
-        clips::update_record(&root, &game, |r| {
-            if r.video_file.as_deref() == Some(path.as_str()) {
-                r.video_removed = false;
-            }
-            Ok(())
-        })
-    })
-    .await??;
+    log::info!("{} of {remote} finished", uploads.direction.noun());
     Ok(())
 }
 

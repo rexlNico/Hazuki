@@ -13,17 +13,18 @@ export default function CloudButton(props: {
   onUpload: () => Promise<void>;
   /** Remove the cloud copy (asks for confirmation). */
   onDelete?: () => Promise<void>;
-  /** Copy the file from the cloud back to this PC. */
+  /** Queue a download of the file back to this PC. */
   onDownload?: () => Promise<void>;
+  /** Status of that download, if one was queued. */
+  download?: UploadStatus;
   /** The file is on this PC (default true). */
   local?: boolean;
   label?: string;
 }) {
-  const { status, uploaded, onUpload, onDelete, onDownload, label, local = true } = props;
+  const { status, uploaded, onUpload, onDelete, onDownload, download, label, local = true } = props;
   const [error, setError] = useState<string | null>(null);
   /** Open menu's position (fixed, so scrolling lists don't clip it). */
   const [menu, setMenu] = useState<{ top: number; right: number } | null>(null);
-  const [downloading, setDownloading] = useState(false);
   const wrap = useRef<HTMLSpanElement>(null);
 
   // Close the menu on a click elsewhere or Escape.
@@ -65,7 +66,7 @@ export default function CloudButton(props: {
     return (
       <span
         className="cloud-btn busy"
-        title={status?.hold === "game" ? "Paused while a game is being recorded" : "Paused (resume in the Uploads tab)"}
+        title={status?.hold === "game" ? "Paused while a game is being recorded" : "Paused (resume in the Transfers tab)"}
       >
         <Pause size={15} />
         {label !== undefined && <span>Paused</span>}
@@ -81,11 +82,25 @@ export default function CloudButton(props: {
         </span>
       );
     }
-    if (downloading) {
+    const dl = download?.state;
+    if (!local && (dl === "queued" || dl === "uploading" || dl === "paused")) {
+      const pct = dl === "uploading" ? percent(download!) : null;
+      const title =
+        dl === "queued"
+          ? "Waiting to download (see the Transfers tab)"
+          : dl === "paused"
+            ? download!.hold === "game"
+              ? "Download paused while a game is being recorded"
+              : "Download paused (resume in the Transfers tab)"
+            : `Downloading ${pct}%`;
       return (
-        <span className="cloud-btn busy" title="Downloading from the cloud">
-          <LoaderCircle size={15} className="spin" />
-          {label !== undefined && <span>Downloading…</span>}
+        <span className="cloud-btn busy" title={title}>
+          {dl === "paused" ? <Pause size={15} /> : <LoaderCircle size={15} className="spin" />}
+          {label !== undefined ? (
+            <span>{dl === "uploading" ? `↓ ${pct}%` : dl === "paused" ? "Paused" : "Queued"}</span>
+          ) : (
+            dl === "uploading" && <span className="small num">{pct}%</span>
+          )}
         </span>
       );
     }
@@ -97,8 +112,15 @@ export default function CloudButton(props: {
     return (
       <span className="cloud-menu-wrap" ref={wrap}>
         <button
-          className={`cloud-btn done ${local ? "" : "remote"} ${error ? "failed" : ""}`}
-          title={error ?? (local ? "Backed up to the cloud" : "Only in the cloud — click to download it again")}
+          className={`cloud-btn done ${local ? "" : "remote"} ${error || (!local && download?.state === "failed") ? "failed" : ""}`}
+          title={
+            error ??
+            (local
+              ? "Backed up to the cloud"
+              : download?.state === "failed"
+                ? `Download failed: ${download.error ?? "unknown error"}. Click to try again.`
+                : "Only in the cloud — click to download it again")
+          }
           aria-expanded={!!menu}
           onClick={(e) => {
             const r = e.currentTarget.getBoundingClientRect();
@@ -115,16 +137,7 @@ export default function CloudButton(props: {
                 role="menuitem"
                 disabled={local}
                 title={local ? "The file is already on this PC" : undefined}
-                onClick={() =>
-                  run(async () => {
-                    setDownloading(true);
-                    try {
-                      await onDownload();
-                    } finally {
-                      setDownloading(false);
-                    }
-                  })
-                }
+                onClick={() => run(onDownload)}
               >
                 <CloudDownload size={14} />
                 {local ? "Already on this PC" : "Download to this PC"}

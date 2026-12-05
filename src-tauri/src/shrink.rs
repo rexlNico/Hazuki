@@ -62,7 +62,8 @@ fn pass(app: &AppHandle, settings: &SettingsStore, ffmpeg: &Ffmpeg, days: u32) {
         if crate::finalize::game_running(app) || settings.get().storage.shrink_after_days == 0 {
             return;
         }
-        let busy = app.try_state::<Arc<crate::uploads::Uploads>>().is_some_and(|u| u.is_pending(&record.id));
+        let busy = app.try_state::<Arc<crate::uploads::Uploads>>().is_some_and(|u| u.is_pending(&record.id))
+            || app.try_state::<crate::uploads::Downloads>().is_some_and(|d| d.0.is_pending(&record.id));
         if busy {
             continue;
         }

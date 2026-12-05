@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ChevronLeft, ChevronRight, Copy, ExternalLink, FolderOpen, LoaderCircle, RotateCcw, Scissors, Send, Skull, Star, Trash2, X } from "lucide-react";
+import { ChevronLeft, ChevronRight, Copy, ExternalLink, FolderOpen, LoaderCircle, Plus, RotateCcw, Scissors, Send, Skull, Star, Trash2, X } from "lucide-react";
 import { ChampionIcon, ClipKindIcon, ItemIcon, MomentIcon } from "./Icons";
 import Timeline from "./Timeline";
 import VideoPlayer from "./VideoPlayer";
 import BuildOrder from "./BuildOrder";
 import CloudButton from "./CloudButton";
-import { uploadOf, useCloudEnabled, useUploads } from "../uploads";
+import { uploadOf, useCloudEnabled, useDownloads, useUploads } from "../uploads";
 import {
   audioTrack,
   clipSrc,
@@ -121,6 +121,7 @@ function GameActions(props: { detail: GameDetail; reload: () => void; onDeleted:
   const [error, setError] = useState<string | null>(null);
   const cloudEnabled = useCloudEnabled();
   const uploads = useUploads();
+  const downloads = useDownloads();
   const video = record.videoFile;
 
   const run = async (fn: () => Promise<void>) => {
@@ -178,10 +179,8 @@ function GameActions(props: { detail: GameDetail; reload: () => void; onDeleted:
             props.reload();
           }}
           local={!!props.detail.videoPath}
-          onDownload={async () => {
-            await downloadCloud(record.id, video);
-            props.reload();
-          }}
+          onDownload={() => downloadCloud(record.id, video)}
+          download={uploadOf(downloads, record.id, video)}
         />
       )}
       <button className="btn ghost" onClick={() => revealClip(record.id)}>
@@ -731,6 +730,7 @@ function ClipList(props: {
   const { record, highlights } = detail;
   const cloudEnabled = useCloudEnabled();
   const uploads = useUploads();
+  const downloads = useDownloads();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -839,10 +839,8 @@ function ClipList(props: {
                       reload();
                     }}
                     local={!missing.has(c.file)}
-                    onDownload={async () => {
-                      await downloadCloud(record.id, `clips/${c.file}`);
-                      reload();
-                    }}
+                    onDownload={() => downloadCloud(record.id, `clips/${c.file}`)}
+                    download={uploadOf(downloads, record.id, `clips/${c.file}`)}
                   />
                 )}
                 {!missing.has(c.file) && (
@@ -949,7 +947,7 @@ function NotesCard(props: {
         </span>
       </div>
       <textarea
-        className="notes-text"
+        className="input notes-text"
         placeholder="What went well, what to work on…"
         value={notes}
         rows={3}
@@ -957,12 +955,19 @@ function NotesCard(props: {
         onChange={(e) => change(e.target.value, markers)}
         onBlur={flush}
       />
-      {canMark && (
-        <button className="btn ghost small" onClick={addMarker}>
-          + Marker at {formatTime(time)}
-        </button>
-      )}
-      {sorted.length > 0 && (
+      <div className="markers-head">
+        <span className="tile-label">Markers{sorted.length > 0 ? ` · ${sorted.length}` : ""}</span>
+        {canMark && (
+          <button className="btn ghost small" onClick={addMarker} title="Add a marker at the current video time">
+            <Plus size={13} /> Add at {formatTime(time)}
+          </button>
+        )}
+      </div>
+      {sorted.length === 0 ? (
+        <p className="muted small">
+          {canMark ? "Mark moments to look at again, or press the marker hotkey during a game." : "No markers."}
+        </p>
+      ) : (
         <ul className="marker-list">
           {sorted.map(({ m, i }) => (
             <li key={i}>
@@ -971,8 +976,9 @@ function NotesCard(props: {
               </button>
               <input
                 type="text"
+                className="marker-text"
                 value={m.text}
-                placeholder="Note…"
+                placeholder="Add a note…"
                 maxLength={500}
                 autoFocus={focusIndex === i}
                 onFocus={() => setFocusIndex(null)}
@@ -980,7 +986,7 @@ function NotesCard(props: {
                 onBlur={flush}
               />
               <button
-                className="icon-btn danger"
+                className="icon-btn danger marker-remove"
                 title="Remove marker"
                 onClick={() => change(notes, markers.filter((_, j) => j !== i))}
               >

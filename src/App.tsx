@@ -2,23 +2,27 @@ import { useEffect, useState } from "react";
 import Library from "./components/Library";
 import GameView from "./components/GameView";
 import SettingsPage from "./components/SettingsPage";
-import UploadsPage from "./components/UploadsPage";
+import TransfersPage from "./components/TransfersPage";
 import StatsPage from "./components/StatsPage";
 import ClipsPage from "./components/ClipsPage";
 import { UpdateBanner } from "./components/Updates";
-import { isActive, percent, useCloudEnabled, useUploads } from "./uploads";
+import { isActive, percent, useCloudEnabled, useDownloads, useUploads } from "./uploads";
 import { getStatus, onStatus, type Status } from "./api";
 import "./App.css";
 
-type Page = { name: "library" } | { name: "game"; id: string } | { name: "settings" } | { name: "uploads" } | { name: "stats" } | { name: "clips" };
+type Page = { name: "library" } | { name: "game"; id: string } | { name: "settings" } | { name: "transfers" } | { name: "stats" } | { name: "clips" };
 
 export default function App() {
   const [page, setPage] = useState<Page>({ name: "library" });
   const [status, setStatus] = useState<Status | null>(null);
   const uploads = useUploads();
+  const downloads = useDownloads();
   const cloudEnabled = useCloudEnabled(page.name);
   const active = [...uploads.values()].filter(isActive);
   const current = active.find((u) => u.state === "uploading");
+  const activeDown = [...downloads.values()].filter(isActive);
+  const currentDown = activeDown.find((d) => d.state === "uploading");
+  const transferCount = active.length + activeDown.length;
 
   useEffect(() => {
     getStatus().then(setStatus);
@@ -45,12 +49,12 @@ export default function App() {
         <button className={`tab ${page.name === "stats" ? "active" : ""}`} onClick={() => setPage({ name: "stats" })}>
           Stats
         </button>
-        {(cloudEnabled || active.length > 0) && (
+        {(cloudEnabled || transferCount > 0) && (
           <button
-            className={`tab ${page.name === "uploads" ? "active" : ""}`}
-            onClick={() => setPage({ name: "uploads" })}
+            className={`tab ${page.name === "transfers" ? "active" : ""}`}
+            onClick={() => setPage({ name: "transfers" })}
           >
-            Uploads{active.length > 0 ? ` (${active.length})` : ""}
+            Transfers{transferCount > 0 ? ` (${transferCount})` : ""}
           </button>
         )}
         <button
@@ -66,9 +70,19 @@ export default function App() {
           {status?.phase && status.phase !== "None" && <span className="pill">{status.phase}</span>}
           {status?.recording && <span className="pill rec">● REC</span>}
           {active.length > 0 && (
-            <button className="pill pill-btn" title="Show the upload queue" onClick={() => setPage({ name: "uploads" })}>
+            <button className="pill pill-btn" title="Show the transfers" onClick={() => setPage({ name: "transfers" })}>
               ↑ {active.length} upload{active.length === 1 ? "" : "s"}
               {current ? ` · ${percent(current)}%` : active.every((u) => u.state === "paused") ? " · paused" : ""}
+            </button>
+          )}
+          {activeDown.length > 0 && (
+            <button className="pill pill-btn" title="Show the transfers" onClick={() => setPage({ name: "transfers" })}>
+              ↓ {activeDown.length} download{activeDown.length === 1 ? "" : "s"}
+              {currentDown
+                ? ` · ${percent(currentDown)}%`
+                : activeDown.every((d) => d.state === "paused")
+                  ? " · paused"
+                  : ""}
             </button>
           )}
         </div>
@@ -86,7 +100,7 @@ export default function App() {
       {page.name === "settings" && <SettingsPage recording={!!status?.recording} />}
       {page.name === "stats" && <StatsPage onOpenGame={(id) => setPage({ name: "game", id })} />}
       {page.name === "clips" && <ClipsPage onOpenGame={(id) => setPage({ name: "game", id })} />}
-      {page.name === "uploads" && <UploadsPage onOpenGame={(id) => setPage({ name: "game", id })} />}
+      {page.name === "transfers" && <TransfersPage onOpenGame={(id) => setPage({ name: "game", id })} />}
     </div>
   );
 }

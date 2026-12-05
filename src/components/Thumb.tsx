@@ -5,11 +5,11 @@ import { fileSrc, thumbnail } from "../api";
 const cache = new Map<string, string | null>();
 
 /**
- * Preview frame of a game or clip. Made by the app on first use, so it's only
+ * Preview frame of a clip. Made by the app on first use, so it's only
  * requested once the row scrolls into view.
  */
-export default function Thumb({ id, clip, width = 96 }: { id: string; clip?: string; width?: number }) {
-  const key = `${id}/${clip ?? ""}`;
+export default function Thumb({ id, clip, width = 96 }: { id: string; clip: string; width?: number }) {
+  const key = `${id}/${clip}`;
   const [path, setPath] = useState<string | null | undefined>(cache.get(key));
   const el = useRef<HTMLSpanElement>(null);
 
