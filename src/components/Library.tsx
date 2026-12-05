@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useState } from "react";
 import { DATES, RESULTS, type DateFilter, type ResultFilter } from "../viewOptions";
 import { ChampionIcon } from "./Icons";
-import { Cloud, CloudCheck, CloudOff } from "lucide-react";
+import Thumb from "./Thumb";
+import { Cloud, CloudCheck, CloudOff, StickyNote } from "lucide-react";
 import { useCloudEnabled } from "../uploads";
 import {
   formatDuration,
@@ -64,6 +65,7 @@ export default function Library({ status, onOpen }: { status: Status | null; onO
   const [games, setGames] = useState<GameSummary[]>([]);
   const [root, setRoot] = useState("");
   const [favoritesOnly, setFavoritesOnly] = useState(false);
+  const [search, setSearch] = useState("");
 
   const [champion, setChampion] = useState("all");
   const [queue, setQueue] = useState("all");
@@ -119,6 +121,7 @@ export default function Library({ status, onOpen }: { status: Status | null; onO
   const filtered = games.filter(
     (g) =>
       (!favoritesOnly || g.favorite) &&
+      matches(g, search) &&
       (champion === "all" || g.champion === champion) &&
       (queue === "all" || String(g.queueId) === queue) &&
       (result === "all" || g.result === result) &&
@@ -190,6 +193,13 @@ export default function Library({ status, onOpen }: { status: Status | null; onO
             <input type="checkbox" checked={favoritesOnly} onChange={(e) => setFavoritesOnly(e.target.checked)} />
             ★ Favourites
           </label>
+          <input
+            type="search"
+            className="search"
+            placeholder="Search notes, champions…"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+          />
         </div>
 
         {filtered.length === 0 ? (
@@ -209,9 +219,15 @@ export default function Library({ status, onOpen }: { status: Status | null; onO
                 </button>
                 <button className="game-row" onClick={() => onOpen(g.id)}>
                   <span className={`result-bar ${g.result === "Win" ? "win" : g.result === "Lose" ? "loss" : ""}`} />
+                  <Thumb id={g.id} width={96} />
                   <ChampionIcon name={g.champion} size={40} />
                   <span className="game-main">
-                    <strong>{g.champion ?? "Unknown"}</strong>
+                    <strong>
+                      {g.champion ?? "Unknown"}
+                      {(g.notes || g.markerCount > 0) && (
+                        <StickyNote size={13} className="note-flag" aria-label="Has notes" />
+                      )}
+                    </strong>
                     <span className="muted">
                       {queueName(g.queueId)} · {new Date(g.startedAt).toLocaleString()}
                     </span>
@@ -271,4 +287,12 @@ function CloudStatus({ game: g }: { game: GameSummary }) {
       <CloudOff size={16} />
     </span>
   );
+}
+
+/** Every word of the search appears in the champion, queue or notes. */
+function matches(g: GameSummary, search: string): boolean {
+  const words = search.toLowerCase().split(/\s+/).filter(Boolean);
+  if (words.length === 0) return true;
+  const text = `${g.champion ?? ""} ${queueName(g.queueId)} ${g.notes}`.toLowerCase();
+  return words.every((w) => text.includes(w));
 }

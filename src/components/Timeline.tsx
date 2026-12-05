@@ -44,9 +44,11 @@ export default function Timeline(props: {
   highlights: Span[];
   moments: Moment[];
   range: Span | null;
+  /** Note markers (video seconds). */
+  notes?: { time: number; text: string }[];
   onSeek: (t: number) => void;
 }) {
-  const { duration, time, highlights, moments, range, onSeek } = props;
+  const { duration, time, highlights, moments, range, notes = [], onSeek } = props;
   const scroller = useRef<HTMLDivElement>(null);
   const [viewWidth, setViewWidth] = useState(0);
   const [zoom, setZoom] = useState(1);
@@ -171,6 +173,18 @@ export default function Timeline(props: {
               <span key={i} className={`segment ${h.best ? "best" : ""}`} style={span(h)} />
             ))}
             {range && <span className="segment edit-range" style={span(range)} />}
+            {notes.map((n, i) => (
+              <button
+                key={`n${i}`}
+                className="note-pin"
+                style={{ left: x(n.time) }}
+                title={`${formatTime(n.time)} · ${n.text || "Marker"}`}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onSeek(Math.max(0, n.time - 3));
+                }}
+              />
+            ))}
             {moments.map((m, i) => (
               <button
                 key={i}

@@ -38,7 +38,9 @@ import {
   type GameDetail,
   type Highlight,
   type Json,
+  type Marker,
   type Moment,
+  saveNotes,
 } from "../api";
 
 const KIND_LABEL: Record<Moment["kind"], string> = {
@@ -105,6 +107,11 @@ function GameTitle({ detail: { record: r } }: { detail: GameDetail }) {
       <span className="muted">
         {queueName(r.queueId)} · {new Date(r.startedAt).toLocaleString()}
       </span>
+      {r.videoShrunk && !r.videoRemoved && (
+        <span className="pill" title="Re-encoded smaller (720p) by the storage settings">
+          Reduced quality
+        </span>
+      )}
     </div>
   );
 }
@@ -205,6 +212,12 @@ function GameBody({ detail, reload }: { detail: GameDetail; reload: () => void }
   const stopAt = useRef<number | null>(null);
   const { highlights, record } = detail;
   const gameId = record.id;
+  const [notes, setNotes] = useState(record.notes ?? "");
+  const [markers, setMarkers] = useState<Marker[]>(record.markers ?? []);
+  const playerMarks = useMemo(
+    () => [...highlights, ...markers.map((m) => ({ start: m.time, end: m.time, note: true }))],
+    [highlights, markers],
+  );
   const trackNames = useTrackNames();
   const tracks = useMemo(
     () => ["all", ...detail.audioTracks].map((t) => trackName(t, trackNames)),
@@ -287,7 +300,7 @@ function GameBody({ detail, reload }: { detail: GameDetail; reload: () => void }
             src={src}
             videoRef={video}
             autoPlay={!!playingClip}
-            markers={playingClip ? [] : highlights}
+            markers={playingClip ? [] : playerMarks}
             tracks={playingClip ? undefined : tracks}
             loadTrack={(i) => audioTrack(gameId, i)}
             onLoadedMetadata={(d) => !playingClip && setDuration(d)}
@@ -349,6 +362,7 @@ function GameBody({ detail, reload }: { detail: GameDetail; reload: () => void }
                 highlights={highlights}
                 moments={moments}
                 range={range}
+                notes={markers}
                 onSeek={userSeek}
               />
             )}
@@ -437,6 +451,18 @@ function GameBody({ detail, reload }: { detail: GameDetail; reload: () => void }
           playing={playingClip}
           onPlay={setPlayingClip}
           reload={reload}
+        />
+        <NotesCard
+          gameId={gameId}
+          notes={notes}
+          markers={markers}
+          time={time}
+          canMark={!!detail.videoPath}
+          onChange={(n, m) => {
+            setNotes(n);
+            setMarkers(m);
+          }}
+          onSeek={(t) => userSeek(Math.max(0, t - 3))}
         />
         <StatsPanel detail={detail} />
         <BuildOrder
@@ -862,6 +888,108 @@ function ClipList(props: {
       {sharing && <p className="muted small">Converting for Discord…</p>}
       {notice && <p className="ok-text small">{notice}</p>}
       {error && <p className="error small">{error}</p>}
+    </section>
+  );
+}
+
+const NOTES_SAVE_MS = 800;
+
+/** The player's notes on the game, and markers at moments of the recording. */
+function NotesCard(props: {
+  gameId: string;
+  notes: string;
+  markers: Marker[];
+  time: number;
+  canMark: boolean;
+  onChange: (notes: string, markers: Marker[]) => void;
+  onSeek: (t: number) => void;
+}) {
+  const { gameId, notes, markers, time, canMark, onChange, onSeek } = props;
+  const [status, setStatus] = useState<"saved" | "saving" | string>("saved");
+  const [focusIndex, setFocusIndex] = useState<number | null>(null);
+  const pending = useRef<{ notes: string; markers: Marker[] } | null>(null);
+  const timer = useRef<number | undefined>(undefined);
+
+  const flush = useCallback(() => {
+    window.clearTimeout(timer.current);
+    const p = pending.current;
+    if (!p) return;
+    pending.current = null;
+    setStatus("saving");
+    saveNotes(gameId, p.notes, p.markers)
+      .then(() => setStatus((s) => (pending.current ? s : "saved")))
+      .catch((e) => setStatus(String(e)));
+  }, [gameId]);
+
+  // Save what's left when leaving the game.
+  useEffect(() => () => flush(), [flush]);
+
+  const change = (n: string, m: Marker[]) => {
+    onChange(n, m);
+    pending.current = { notes: n, markers: m };
+    setStatus("saving");
+    window.clearTimeout(timer.current);
+    timer.current = window.setTimeout(flush, NOTES_SAVE_MS);
+  };
+
+  const sorted = markers.map((m, i) => ({ m, i })).sort((a, b) => a.m.time - b.m.time);
+
+  const addMarker = () => {
+    const next = [...markers, { time, text: "" }];
+    setFocusIndex(next.length - 1);
+    change(notes, next);
+  };
+
+  return (
+    <section className="card notes-card">
+      <div className="card-head">
+        <h2>Notes</h2>
+        <span className={`small ${status === "saved" || status === "saving" ? "muted" : "error"}`}>
+          {status === "saving" ? "Saving…" : status === "saved" ? "" : `Not saved: ${status}`}
+        </span>
+      </div>
+      <textarea
+        className="notes-text"
+        placeholder="What went well, what to work on…"
+        value={notes}
+        rows={3}
+        maxLength={10000}
+        onChange={(e) => change(e.target.value, markers)}
+        onBlur={flush}
+      />
+      {canMark && (
+        <button className="btn ghost small" onClick={addMarker}>
+          + Marker at {formatTime(time)}
+        </button>
+      )}
+      {sorted.length > 0 && (
+        <ul className="marker-list">
+          {sorted.map(({ m, i }) => (
+            <li key={i}>
+              <button className="marker-time num" title="Jump to it" onClick={() => onSeek(m.time)}>
+                {formatTime(m.time)}
+              </button>
+              <input
+                type="text"
+                value={m.text}
+                placeholder="Note…"
+                maxLength={500}
+                autoFocus={focusIndex === i}
+                onFocus={() => setFocusIndex(null)}
+                onChange={(e) => change(notes, markers.map((x, j) => (j === i ? { ...x, text: e.target.value } : x)))}
+                onBlur={flush}
+              />
+              <button
+                className="icon-btn danger"
+                title="Remove marker"
+                onClick={() => change(notes, markers.filter((_, j) => j !== i))}
+              >
+                <X size={14} />
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
     </section>
   );
 }

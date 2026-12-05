@@ -24,6 +24,8 @@ pub const MINIMIZED_ARG: &str = "--minimized";
 pub enum WatcherCommand {
     /// Clip hotkey pressed at this moment.
     Bookmark(Instant),
+    /// Marker hotkey pressed at this moment.
+    Marker(Instant),
 }
 
 pub struct WatcherChannel(pub UnboundedSender<WatcherCommand>);
@@ -136,22 +138,35 @@ pub fn parse_shortcut(s: &str) -> Result<Shortcut> {
 pub fn apply_hotkey(app: &AppHandle, settings: &Settings) -> Result<()> {
     let gs = app.global_shortcut();
     gs.unregister_all()?;
-    if !settings.hotkey.enabled {
-        return Ok(());
+    if settings.hotkey.enabled {
+        let shortcut = parse_shortcut(&settings.hotkey.shortcut)?;
+        gs.on_shortcut(shortcut, |app, _, event| {
+            if event.state() != ShortcutState::Pressed {
+                return;
+            }
+            if let Some(channel) = app.try_state::<WatcherChannel>() {
+                let _ = channel.0.send(WatcherCommand::Bookmark(Instant::now()));
+            }
+        })
+        .with_context(|| {
+            format!("could not register hotkey {} (another app may be using it)", settings.hotkey.shortcut)
+        })?;
+        log::info!("clip hotkey: {}", settings.hotkey.shortcut);
     }
-    let shortcut = parse_shortcut(&settings.hotkey.shortcut)?;
-    gs.on_shortcut(shortcut, |app, _, event| {
-        if event.state() != ShortcutState::Pressed {
-            return;
-        }
-        if let Some(channel) = app.try_state::<WatcherChannel>() {
-            let _ = channel.0.send(WatcherCommand::Bookmark(Instant::now()));
-        }
-    })
-    .with_context(|| {
-        format!("could not register hotkey {} (another app may be using it)", settings.hotkey.shortcut)
-    })?;
-    log::info!("clip hotkey: {}", settings.hotkey.shortcut);
+    let marker = settings.hotkey.marker_shortcut.trim();
+    if !marker.is_empty() {
+        let shortcut = parse_shortcut(marker)?;
+        gs.on_shortcut(shortcut, |app, _, event| {
+            if event.state() != ShortcutState::Pressed {
+                return;
+            }
+            if let Some(channel) = app.try_state::<WatcherChannel>() {
+                let _ = channel.0.send(WatcherCommand::Marker(Instant::now()));
+            }
+        })
+        .with_context(|| format!("could not register hotkey {marker} (another app may be using it)"))?;
+        log::info!("marker hotkey: {marker}");
+    }
     Ok(())
 }
 

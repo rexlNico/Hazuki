@@ -58,6 +58,59 @@ fn plan_size(max_bytes: u64, seconds: f64, audio: bool, scale: f64) -> Result<Si
     Ok(SizedVideo { video_kbps, max_height, max_fps })
 }
 
+/// Encoder settings for full-quality exports: quality-targeted but capped so
+/// files stay shareable (~1 MB/s).
+fn quality_args(cmd: &mut Command, encoder: &str) {
+    match encoder {
+        "libx264" => cmd.args(["-preset", "veryfast", "-crf", "21", "-maxrate", "8M", "-bufsize", "16M"]),
+        "h264_nvenc" => cmd.args(["-preset", "p5", "-rc", "vbr", "-cq", "23", "-b:v", "0", "-maxrate", "8M", "-bufsize", "16M"]),
+        _ => cmd.args(["-b:v", "8M", "-maxrate", "8M", "-bufsize", "16M"]),
+    };
+}
+
+/// One clip of a montage.
+#[derive(Debug, Clone)]
+pub struct MontagePart {
+    pub path: PathBuf,
+    pub seconds: f64,
+    pub has_audio: bool,
+}
+
+/// Fade length between montage parts.
+const FADE: f64 = 0.4;
+
+/// `-filter_complex` graph joining `parts` into `[v]`/`[a]` at one size and
+/// frame rate, with silence for parts without sound and optional fades.
+fn montage_graph(parts: &[MontagePart], width: u32, height: u32, fps: u32, fade: bool) -> String {
+    let mut graph = String::new();
+    for (i, p) in parts.iter().enumerate() {
+        let d = p.seconds.max(0.1);
+        let f = FADE.min(d / 3.0);
+        let mut v = format!(
+            "[{i}:v:0]scale={width}:{height}:force_original_aspect_ratio=decrease,\
+             pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps={fps},format=yuv420p"
+        );
+        let mut a = if p.has_audio {
+            format!("[{i}:a:0]aformat=sample_rates=48000:channel_layouts=stereo,atrim=0:{d:.3},apad=whole_dur={d:.3}")
+        } else {
+            format!("anullsrc=r=48000:cl=stereo,atrim=0:{d:.3}")
+        };
+        if fade {
+            v += &format!(",fade=t=in:st=0:d={f:.2},fade=t=out:st={:.3}:d={f:.2}", d - f);
+            a += &format!(",afade=t=in:st=0:d={f:.2},afade=t=out:st={:.3}:d={f:.2}", d - f);
+        }
+        v += &format!(",trim=0:{d:.3},setpts=PTS-STARTPTS[v{i}];");
+        a += &format!(",asetpts=PTS-STARTPTS[a{i}];");
+        graph += &v;
+        graph += &a;
+    }
+    for i in 0..parts.len() {
+        graph += &format!("[v{i}][a{i}]");
+    }
+    graph += &format!("concat=n={}:v=1:a=1[v][a]", parts.len());
+    graph
+}
+
 pub struct Ffmpeg {
     exe: PathBuf,
     encoder: OnceLock<&'static str>,
@@ -178,6 +231,55 @@ impl Ffmpeg {
         self.run(cmd)
     }
 
+    /// Join clips into one video of `width`x`height` at `fps`.
+    pub fn montage(&self, parts: &[MontagePart], width: u32, height: u32, fps: u32, fade: bool, output: &Path) -> Result<()> {
+        if parts.is_empty() {
+            bail!("no clips to join");
+        }
+        let encoder = self.encoder();
+        let mut cmd = self.command();
+        for p in parts {
+            cmd.arg("-i").arg(&p.path);
+        }
+        cmd.args(["-filter_complex", &montage_graph(parts, width, height, fps, fade)])
+            .args(["-map", "[v]", "-map", "[a]", "-c:v", encoder]);
+        quality_args(&mut cmd, encoder);
+        cmd.args(["-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", &format!("{AUDIO_KBPS}k")])
+            .args(["-movflags", "+faststart"])
+            .arg(output);
+        self.run(cmd)
+    }
+
+    /// Command re-encoding a recording to save space: at most 720p and 30 fps,
+    /// lower bitrate, all audio tracks kept as they are. Low CPU priority.
+    pub fn shrink_command(&self, input: &Path, output: &Path) -> Command {
+        let encoder = self.encoder();
+        let mut cmd = self.background_command();
+        cmd.arg("-i")
+            .arg(input)
+            .args(["-map", "0:v:0", "-map", "0:a?"])
+            .args(["-vf", "scale=-2:'min(720,ih)',fps='min(30,source_fps)'"])
+            .args(["-c:v", encoder]);
+        match encoder {
+            "libx264" => cmd.args(["-preset", "veryfast", "-crf", "28", "-maxrate", "3M", "-bufsize", "6M"]),
+            "h264_nvenc" => cmd.args(["-preset", "p5", "-rc", "vbr", "-cq", "30", "-b:v", "0", "-maxrate", "3M", "-bufsize", "6M"]),
+            _ => cmd.args(["-b:v", "2M", "-maxrate", "3M", "-bufsize", "6M"]),
+        };
+        cmd.args(["-pix_fmt", "yuv420p", "-c:a", "copy", "-movflags", "+faststart"]).arg(output);
+        cmd
+    }
+
+    /// One frame at `at` seconds, scaled to `width`, as a JPEG.
+    pub fn thumbnail(&self, input: &Path, at: f64, width: u32, output: &Path) -> Result<()> {
+        let mut cmd = self.background_command();
+        cmd.args(["-ss", &format!("{:.3}", at.max(0.0))])
+            .arg("-i")
+            .arg(input)
+            .args(["-frames:v", "1", "-an", "-vf", &format!("scale={width}:-2"), "-q:v", "5", "-f", "image2"])
+            .arg(output);
+        self.run(cmd)
+    }
+
     /// Copy one audio stream (0 = the combined track) into an audio-only file.
     pub fn extract_audio(&self, input: &Path, stream: usize, output: &Path) -> Result<()> {
         let mut cmd = self.command();
@@ -284,14 +386,7 @@ impl Ffmpeg {
                 };
                 cmd.args(["-b:v", &rate, "-maxrate", &rate, "-bufsize", &buf]);
             }
-            None => {
-                match encoder {
-                    "libx264" => cmd.args(["-preset", "veryfast", "-crf", "21", "-maxrate", "8M", "-bufsize", "16M"]),
-                    // Quality-targeted but capped so clips stay shareable (~1 MB/s).
-                    "h264_nvenc" => cmd.args(["-preset", "p5", "-rc", "vbr", "-cq", "23", "-b:v", "0", "-maxrate", "8M", "-bufsize", "16M"]),
-                    _ => cmd.args(["-b:v", "8M", "-maxrate", "8M", "-bufsize", "16M"]),
-                };
-            }
+            None => quality_args(&mut cmd, encoder),
         }
         let audio_kbps = if sized.is_some() { SIZED_AUDIO_KBPS } else { AUDIO_KBPS };
         cmd.args(["-pix_fmt", "yuv420p"]);

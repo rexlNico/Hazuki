@@ -161,6 +161,7 @@ impl Watcher {
         while let Ok(cmd) = self.commands.try_recv() {
             match cmd {
                 WatcherCommand::Bookmark(at) => self.bookmark(at),
+                WatcherCommand::Marker(at) => self.marker(at),
             }
         }
     }
@@ -194,6 +195,25 @@ impl Watcher {
                 &settings,
                 "Not recording",
                 "The clip hotkey works while a game is being recorded.",
+            ),
+        }
+    }
+
+    fn marker(&mut self, at: Instant) {
+        let settings = self.settings.get();
+        match &mut self.state {
+            State::InGame(game) if game.record.video_file.is_some() && game.recording_started.is_some() => {
+                let Some(started) = game.recording_started else { return };
+                let t = at.saturating_duration_since(started).as_secs_f64();
+                game.record.markers.push(crate::session::Marker { time: t, text: String::new() });
+                log::info!("marker hotkey at {t:.1}s");
+                desktop::notify(&self.app, &settings, "Marker added", "Add a note to it after the game.");
+            }
+            _ => desktop::notify(
+                &self.app,
+                &settings,
+                "Not recording",
+                "The marker hotkey works while a game is being recorded.",
             ),
         }
     }

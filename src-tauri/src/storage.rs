@@ -28,7 +28,7 @@ struct Entry {
     video_bytes: u64,
 }
 
-fn is_game_dir(name: &str) -> bool {
+pub fn is_game_dir(name: &str) -> bool {
     !name.is_empty() && name.chars().all(|c| c.is_ascii_digit() || c == '-' || c == '_')
 }
 

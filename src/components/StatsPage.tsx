@@ -36,6 +36,30 @@ const TREND_WINDOW = 10;
 const BAR_GAMES = 40;
 const ACTIVITY_DAYS = 30;
 
+/** Game length buckets (upper bounds in minutes) for the breakdown. */
+const LENGTH_BUCKETS = [20, 25, 30, 35];
+/** Bucket index as text, "" when the length isn't known. */
+function lengthKey(g: GameStats): string {
+  if (!g.duration) return "";
+  const min = g.duration / 60;
+  const i = LENGTH_BUCKETS.findIndex((b) => min < b);
+  return String(i < 0 ? LENGTH_BUCKETS.length : i);
+}
+function lengthName(key: string): string {
+  if (key === "") return "Unknown length";
+  const i = Number(key);
+  if (i === 0) return `Under ${LENGTH_BUCKETS[0]} min`;
+  if (i >= LENGTH_BUCKETS.length) return `${LENGTH_BUCKETS[LENGTH_BUCKETS.length - 1]}+ min`;
+  return `${LENGTH_BUCKETS[i - 1]}–${LENGTH_BUCKETS[i]} min`;
+}
+
+/** Recent games compared with the ones before them. */
+const RECENT_GAMES = 10;
+/** Fewest games on each side of the comparison. */
+const MIN_COMPARE = 5;
+/** Fewest finished games against an opponent to rank the matchup. */
+const MIN_MATCHUP_GAMES = 3;
+
 function perMin(v: number | null, g: GameStats) {
   return v == null || !g.duration ? null : v / (g.duration / 60);
 }
@@ -187,6 +211,7 @@ export default function StatsPage({ onOpenGame }: { onOpenGame: (id: string) => 
   const [champion, setChampion] = useState("all");
   const [role, setRole] = useState("all");
   const [opponent, setOpponent] = useState("all");
+  const [length, setLength] = useState("all");
   const [rankQueue, setRankQueue] = useState<string | null>(null);
   const [group, setGroup] = useState<Group>("champion");
   const [sort, setSort] = useState<SortKey>("games");
@@ -248,10 +273,11 @@ export default function StatsPage({ onOpenGame }: { onOpenGame: (id: string) => 
         (champion === "all" || g.champion === champion) &&
         (role === "all" || (g.position ?? "") === role) &&
         (opponent === "all" || (g.opponent ?? "") === opponent) &&
+        (length === "all" || lengthKey(g) === length) &&
         (days == null || now - Date.parse(g.startedAt) <= days * 86_400_000),
     );
     return period === "last20" ? list.slice(0, 20) : list;
-  }, [played, mode, queue, period, champion, role, opponent]);
+  }, [played, mode, queue, period, champion, role, opponent, length]);
 
   const roles = useMemo(
     () => ROLE_ORDER.filter((r) => r === role || played.some((g) => g.position === r)),
@@ -296,6 +322,8 @@ export default function StatsPage({ onOpenGame }: { onOpenGame: (id: string) => 
         return g.gameMode ?? "";
       case "queue":
         return String(g.queueId);
+      case "length":
+        return lengthKey(g);
     }
   };
   const groupLabel = (key: string) => {
@@ -308,6 +336,8 @@ export default function StatsPage({ onOpenGame }: { onOpenGame: (id: string) => 
         return modeName(key);
       case "queue":
         return queueName(key === "null" ? null : Number(key));
+      case "length":
+        return lengthName(key);
       default:
         return key;
     }
@@ -338,6 +368,9 @@ export default function StatsPage({ onOpenGame }: { onOpenGame: (id: string) => 
       }
     };
     const list = [...map.entries()];
+    // Length buckets read best shortest → longest.
+    if (sort === "name" && group === "length")
+      return list.sort((a, b) => (a[0] === "" ? 99 : Number(a[0])) - (b[0] === "" ? 99 : Number(b[0])));
     if (sort === "name") return list.sort((a, b) => groupLabel(a[0]).localeCompare(groupLabel(b[0])));
     return list.sort((a, b) => value(b[1]) - value(a[1]) || b[1].games - a[1].games);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -445,9 +478,50 @@ export default function StatsPage({ onOpenGame }: { onOpenGame: (id: string) => 
     return [...map.entries()].sort((a, b) => b[1].count - a[1].count).slice(0, 10);
   }, [games, dd]);
 
+  /** Each metric: average of the last games vs the games before them. */
+  const progress = useMemo(() => {
+    const recent = games.slice(0, RECENT_GAMES);
+    const earlier = games.slice(RECENT_GAMES);
+    const mean = (list: GameStats[], of: (g: GameStats) => number | null) => {
+      const vals = list.map(of).filter((v): v is number => v != null);
+      return vals.length >= MIN_COMPARE ? vals.reduce((a, b) => a + b, 0) / vals.length : null;
+    };
+    return METRICS.map((m) => ({ metric: m, now: mean(recent, m.of), before: mean(earlier, m.of) })).filter(
+      (p) => p.now != null && p.before != null,
+    ) as { metric: (typeof METRICS)[number]; now: number; before: number }[];
+  }, [games]);
+
+  /** Lane opponents with the best and worst win rates (ignores the matchup filter). */
+  const matchups = useMemo(() => {
+    const map = new Map<string, Totals>();
+    for (const g of games) {
+      if (!g.opponent) continue;
+      if (!map.has(g.opponent)) map.set(g.opponent, emptyTotals());
+      add(map.get(g.opponent)!, g);
+    }
+    const ranked = [...map.entries()]
+      .filter(([, t]) => t.decided >= MIN_MATCHUP_GAMES)
+      .map(([name, t]) => ({ name, t, wr: winRate(t)! }));
+    const best = ranked
+      .filter((m) => m.wr >= 0.5)
+      .sort((a, b) => b.wr - a.wr || b.t.decided - a.t.decided)
+      .slice(0, 3);
+    const worst = ranked
+      .filter((m) => m.wr < 0.5)
+      .sort((a, b) => a.wr - b.wr || b.t.decided - a.t.decided)
+      .slice(0, 3);
+    return { best, worst };
+  }, [games]);
+
   const form = games.slice(0, FORM_GAMES).reverse();
   const filtered =
-    mode !== "all" || queue !== "all" || champion !== "all" || period !== "all" || role !== "all" || opponent !== "all";
+    mode !== "all" ||
+    queue !== "all" ||
+    champion !== "all" ||
+    period !== "all" ||
+    role !== "all" ||
+    opponent !== "all" ||
+    length !== "all";
 
   if (error) return <main className="app"><p className="error">{error}</p></main>;
   if (!all) return <main className="app"><p className="muted">Loading…</p></main>;
@@ -473,6 +547,7 @@ export default function StatsPage({ onOpenGame }: { onOpenGame: (id: string) => 
     role: [role, setRole],
     mode: [mode, setMode],
     queue: [queue, setQueue],
+    length: [length, setLength],
   };
   const selectRow = (key: string) => {
     const [value, set] = filterOf[group];
@@ -541,6 +616,11 @@ export default function StatsPage({ onOpenGame }: { onOpenGame: (id: string) => 
             <ChampionIcon name={opponent || null} size={18} /> {opponent ? `vs ${opponent}` : "No lane opponent"} ×
           </button>
         )}
+        {length !== "all" && (
+          <button className="btn ghost small filter-chip" title="Remove this filter" onClick={() => setLength("all")}>
+            {lengthName(length)} ×
+          </button>
+        )}
         {filtered && (
           <button
             className="btn ghost small"
@@ -551,6 +631,7 @@ export default function StatsPage({ onOpenGame }: { onOpenGame: (id: string) => 
               setPeriod("all");
               setRole("all");
               setOpponent("all");
+              setLength("all");
             }}
           >
             Clear filters
@@ -662,6 +743,34 @@ export default function StatsPage({ onOpenGame }: { onOpenGame: (id: string) => 
             />
           </section>
 
+          {progress.length > 0 && (
+            <section className="card">
+              <div className="chart-head">
+                <h2>Recent vs earlier</h2>
+                <span className="muted small">
+                  last {RECENT_GAMES} games compared with the {games.length - RECENT_GAMES} before
+                </span>
+              </div>
+              <div className="progress-grid">
+                {progress.map(({ metric: m, now, before }) => {
+                  const diff = now - before;
+                  const rel = before ? diff / Math.abs(before) : 0;
+                  const flat = Math.abs(rel) < 0.03;
+                  return (
+                    <div key={m.value} className="progress-item">
+                      <span className="tile-label">{m.label}</span>
+                      <span className="progress-now num">{m.format(now)}</span>
+                      <span className={`small num ${flat ? "muted" : diff > 0 ? "win-text" : "loss-text"}`}>
+                        {flat ? "≈ same" : `${diff > 0 ? "▲" : "▼"} ${m.format(Math.abs(diff))}`}
+                        <span className="muted"> vs {m.format(before)}</span>
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+          )}
+
           <section className="card">
             <div className="chart-head">
               <h2>Per game</h2>
@@ -750,6 +859,44 @@ export default function StatsPage({ onOpenGame }: { onOpenGame: (id: string) => 
             </section>
 
             <div className="stats-side">
+              {(matchups.best.length > 0 || matchups.worst.length > 0) && (
+                <section className="card">
+                  <div className="chart-head">
+                    <h2>Matchups</h2>
+                    <span className="muted small">{MIN_MATCHUP_GAMES}+ games</span>
+                  </div>
+                  <div className="matchups">
+                    {[
+                      ["Best", matchups.best],
+                      ["Hardest", matchups.worst],
+                    ].map(([title, list]) =>
+                      (list as typeof matchups.best).length === 0 ? null : (
+                        <div key={title as string}>
+                          <span className="tile-label">{title as string}</span>
+                          <ul>
+                            {(list as typeof matchups.best).map((m) => (
+                              <li key={m.name}>
+                                <button
+                                  className="matchup-row"
+                                  title={`Only games against ${m.name}`}
+                                  onClick={() => setOpponent(opponent === m.name ? "all" : m.name)}
+                                >
+                                  <ChampionIcon name={m.name} size={24} />
+                                  <span>vs {m.name}</span>
+                                  <span className={`num ${m.wr >= 0.5 ? "win-text" : "loss-text"}`}>{pct(m.wr)}</span>
+                                  <span className="muted small num">
+                                    {m.t.wins}W {m.t.decided - m.t.wins}L
+                                  </span>
+                                </button>
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
+                      ),
+                    )}
+                  </div>
+                </section>
+              )}
               <section className="card">
                 <div className="chart-head">
                   <h2>Activity</h2>

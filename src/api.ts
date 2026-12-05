@@ -36,6 +36,9 @@ export interface GameSummary {
   videoRemoved: boolean;
   cloudVideo: boolean;
   cloudClips: number;
+  /** Game notes and marker texts. */
+  notes: string;
+  markerCount: number;
 }
 
 export type MomentKind = "kill" | "multikill" | "death" | "assist" | "objective";
@@ -138,7 +141,21 @@ export interface GameRecord {
   uploaded: UploadedFile[];
   favorite: boolean;
   videoRemoved: boolean;
+  notes?: string;
+  markers?: Marker[];
+  /** Re-encoded smaller by the storage settings. */
+  videoShrunk?: boolean;
 }
+
+/** A note at a moment of the recording. */
+export interface Marker {
+  /** Video seconds. */
+  time: number;
+  text: string;
+}
+
+export const saveNotes = (id: string, notes: string, markers: Marker[]) =>
+  invoke<void>("save_notes", { id, notes, markers });
 
 export interface GameDetail {
   record: GameRecord;
@@ -296,8 +313,8 @@ export interface Settings {
     custom: boolean;
     other: boolean;
   };
-  storage: { maxRecordingsGb: number };
-  hotkey: { enabled: boolean; shortcut: string; seconds: number };
+  storage: { maxRecordingsGb: number; shrinkAfterDays?: number };
+  hotkey: { enabled: boolean; shortcut: string; seconds: number; markerShortcut?: string };
   notifications: boolean;
   launchAtStartup: boolean;
   /** Look for updates at start and every few hours. */
@@ -405,6 +422,21 @@ export interface ClipGroup {
 }
 /** Every game with clips, newest game first. */
 export const listClips = () => invoke<ClipGroup[]>("list_clips");
+
+export interface Montage {
+  file: string;
+  path: string;
+  title: string;
+  bytes: number;
+  createdAt: string;
+}
+export const listMontages = () => invoke<Montage[]>("list_montages");
+/** Join clips, in this order, into a new montage video. */
+export const makeMontage = (parts: { id: string; file: string }[], title: string, fade: boolean) =>
+  invoke<Montage>("make_montage", { parts, title, fade });
+export const deleteMontage = (file: string) => invoke<void>("delete_montage", { file });
+export const montageAction = (file: string, action: "open" | "reveal" | "copy") =>
+  invoke<void>("montage_action", { file, action });
 export const getGame = (id: string) => invoke<GameDetail>("get_game", { id });
 export const recordingsRoot = () => invoke<string>("recordings_root");
 /** Local video server (much faster than the asset protocol in WebView2). */
@@ -420,6 +452,10 @@ const mediaUrl = (path: string) => (mediaBase ? mediaBase + encodeURIComponent(p
 export const videoSrc = (path: string, version?: string | number | boolean) =>
   mediaUrl(path) + (version != null && mediaBase ? `?v=${encodeURIComponent(String(version))}` : "");
 export const clipSrc = (clipsDir: string, file: string) => mediaUrl(`${clipsDir}/${file}`);
+/** URL of any file inside the recordings folder. */
+export const fileSrc = (path: string) => mediaUrl(path);
+/** Preview image path of a game (no `clip`) or clip; null when none can be made. */
+export const thumbnail = (id: string, clip?: string) => invoke<string | null>("thumbnail", { id, clip: clip ?? null });
 
 /** Audio-only copy of one recording track (0 = all sound), for the player's track switch. */
 export const audioTrack = (id: string, track: number) =>

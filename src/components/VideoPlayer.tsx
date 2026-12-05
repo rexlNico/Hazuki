@@ -22,6 +22,8 @@ export interface PlayerMarker {
   start: number;
   end: number;
   best?: boolean;
+  /** A note marker (drawn as a pin). */
+  note?: boolean;
 }
 
 /** Resync the separate audio track when it drifts this far (seconds). */
@@ -437,7 +439,7 @@ export default function VideoPlayer(props: {
             {markers.map((m, i) => (
               <span
                 key={i}
-                className={`player-mark ${m.best ? "best" : ""}`}
+                className={`player-mark ${m.best ? "best" : ""} ${m.note ? "note" : ""}`}
                 style={{ left: pct(m.start), width: `max(3px, calc(${pct(m.end)} - ${pct(m.start)}))` }}
               />
             ))}

@@ -314,6 +314,7 @@ pub fn delete_clip(root: &Path, id: &str, file: &str) -> Result<()> {
     if path.exists() {
         std::fs::remove_file(path)?;
     }
+    crate::thumbs::remove_clip_thumb(root, id, file);
     // Shared copies of it, too.
     let stem = file.strip_suffix(".mp4").unwrap_or(file);
     if let Ok(entries) = std::fs::read_dir(clips_dir(root, id).join(SHARE_DIR)) {

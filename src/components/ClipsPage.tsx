@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Copy, ExternalLink, FolderOpen, LoaderCircle, Send, Trash2 } from "lucide-react";
-import { ChampionIcon, ClipKindIcon } from "./Icons";
+import { Clapperboard, Copy, ExternalLink, FolderOpen, LoaderCircle, Send, Trash2 } from "lucide-react";
+import { ChampionIcon } from "./Icons";
+import Thumb from "./Thumb";
 import VideoPlayer from "./VideoPlayer";
 import CloudButton from "./CloudButton";
 import { uploadOf, useCloudEnabled, useUploads } from "../uploads";
@@ -8,6 +9,11 @@ import {
   clipSrc,
   copyClip,
   deleteClip,
+  deleteMontage,
+  fileSrc,
+  listMontages,
+  makeMontage,
+  montageAction,
   deleteCloud,
   downloadCloud,
   DISCORD_LIMITS,
@@ -23,6 +29,7 @@ import {
   type ClipGroup,
   type ClipKind,
   type GameSummary,
+  type Montage,
 } from "../api";
 
 type KindFilter = "all" | ClipKind;
@@ -64,6 +71,13 @@ export default function ClipsPage({ onOpenGame }: { onOpenGame: (id: string) => 
   const [notice, setNotice] = useState<string | null>(null);
   const [shareMenu, setShareMenu] = useState<string | null>(null);
   const [sharing, setSharing] = useState<string | null>(null);
+  const [montages, setMontages] = useState<Montage[]>([]);
+  /** Montage picking: clip keys in the order they were picked. */
+  const [picking, setPicking] = useState(false);
+  const [picked, setPicked] = useState<string[]>([]);
+  const [title, setTitle] = useState("");
+  const [fade, setFade] = useState(true);
+  const [making, setMaking] = useState(false);
   const video = useRef<HTMLVideoElement>(null);
   const cloudEnabled = useCloudEnabled();
   const uploads = useUploads();
@@ -72,6 +86,9 @@ export default function ClipsPage({ onOpenGame }: { onOpenGame: (id: string) => 
     listClips()
       .then(setGroups)
       .catch((e) => setError(String(e)));
+    listMontages()
+      .then(setMontages)
+      .catch(() => {});
   }, []);
 
   useEffect(() => {
@@ -106,6 +123,40 @@ export default function ClipsPage({ onOpenGame }: { onOpenGame: (id: string) => 
   const playable = useMemo(() => items.filter((i) => !i.group.missing.includes(i.clip.file)), [items]);
   const total = groups?.reduce((n, g) => n + g.clips.length, 0) ?? 0;
   const current = playable.find((i) => keyOf(i) === playing) ?? null;
+  const currentMontage = montages.find((m) => `m:${m.file}` === playing) ?? null;
+  const pickedItems = picked.map((k) => playable.find((i) => keyOf(i) === k)).filter((i): i is Item => !!i);
+
+  const togglePick = (key: string) =>
+    setPicked((p) => (p.includes(key) ? p.filter((k) => k !== key) : [...p, key]));
+
+  const stopPicking = () => {
+    setPicking(false);
+    setPicked([]);
+  };
+
+  const createMontage = () =>
+    act(async () => {
+      setMaking(true);
+      try {
+        const parts = pickedItems.map((i) => ({ id: i.group.game.id, file: i.clip.file }));
+        const m = await makeMontage(parts, title.trim() || "Montage", fade);
+        stopPicking();
+        setTitle("");
+        reload();
+        setPlaying(`m:${m.file}`);
+        setNotice(`Montage “${m.title}” is ready.`);
+      } finally {
+        setMaking(false);
+      }
+    });
+
+  const removeMontage = (m: Montage) =>
+    act(async () => {
+      if (!confirm(`Delete montage “${m.title}”? This removes the file.`)) return;
+      if (playing === `m:${m.file}`) setPlaying(null);
+      await deleteMontage(m.file);
+      reload();
+    });
 
   // Continue with the next clip in the list when one ends.
   useEffect(() => {
@@ -173,10 +224,21 @@ export default function ClipsPage({ onOpenGame }: { onOpenGame: (id: string) => 
     const id = group.game.id;
     const path = `clips/${clip.file}`;
     const remote = group.missing.includes(clip.file);
+    const order = picked.indexOf(key);
     return [
       <li key={key} className={`clips-row ${playing === key ? "active" : ""} ${withGame ? "solo" : ""} ${remote ? "cloud-only" : ""}`}>
+        {picking && (
+          <button
+            className={`pick ${order >= 0 ? "on" : ""}`}
+            disabled={remote}
+            title={remote ? "Download it first" : order >= 0 ? "Remove from the montage" : "Add to the montage"}
+            onClick={() => togglePick(key)}
+          >
+            {order >= 0 ? order + 1 : ""}
+          </button>
+        )}
         {withGame && <ResultBar game={group.game} />}
-        {withGame ? <ChampionIcon name={group.game.champion} size={32} /> : <ClipKindIcon kind={clip.kind} />}
+        <Thumb id={id} clip={clip.file} width={withGame ? 88 : 80} />
         <button
           className="clip-main"
           onClick={() => !remote && setPlaying(key)}
@@ -250,7 +312,18 @@ export default function ClipsPage({ onOpenGame }: { onOpenGame: (id: string) => 
   return (
     <main className="app clips-layout">
       <section className="player-col">
-        {current ? (
+        {currentMontage ? (
+          <>
+            <VideoPlayer key={playing ?? ""} src={fileSrc(currentMontage.path)} videoRef={video} autoPlay />
+            <div className="clip-now">
+              <Clapperboard size={28} className="montage-icon" />
+              <span className="game-main">
+                <strong>{currentMontage.title}</strong>
+                <span className="muted small">Montage · {montageLine(currentMontage)}</span>
+              </span>
+            </div>
+          </>
+        ) : current ? (
           <>
             <VideoPlayer key={keyOf(current)} src={clipSrc(current.group.clipsDir, current.clip.file)} videoRef={video} autoPlay />
             <div className="clip-now">
@@ -276,10 +349,46 @@ export default function ClipsPage({ onOpenGame }: { onOpenGame: (id: string) => 
       <section className="card clips-card">
         <div className="card-head">
           <h2>Clips</h2>
-          <span className="muted small">
-            {items.length} of {total}
+          <span className="clips-head-right">
+            <span className="muted small">
+              {items.length} of {total}
+            </span>
+            {!picking && playable.length >= 2 && (
+              <button className="btn ghost small" onClick={() => setPicking(true)}>
+                <Clapperboard size={14} /> Make montage
+              </button>
+            )}
           </span>
         </div>
+        {picking && (
+          <div className="montage-bar">
+            <p className="small">
+              {picked.length === 0
+                ? "Tick clips in the order they should play."
+                : `${picked.length} clip${picked.length === 1 ? "" : "s"} picked`}
+            </p>
+            <div className="montage-controls">
+              <input
+                type="text"
+                placeholder="Montage title"
+                value={title}
+                maxLength={60}
+                onChange={(e) => setTitle(e.target.value)}
+              />
+              <label className="check-inline small">
+                <input type="checkbox" checked={fade} onChange={(e) => setFade(e.target.checked)} />
+                Fade between clips
+              </label>
+              <button className="btn" disabled={pickedItems.length < 2 || making} onClick={createMontage}>
+                {making ? "Making…" : "Create"}
+              </button>
+              <button className="btn ghost" disabled={making} onClick={stopPicking}>
+                Cancel
+              </button>
+            </div>
+            {making && <p className="muted small">Joining {pickedItems.length} clips… this can take a minute.</p>}
+          </div>
+        )}
         <div className="filters">
           <select value={kind} onChange={(e) => setKind(e.target.value as KindFilter)}>
             {KIND_FILTERS.map(([v, label]) => (
@@ -310,6 +419,50 @@ export default function ClipsPage({ onOpenGame }: { onOpenGame: (id: string) => 
           <p className="muted small">No clips match these filters.</p>
         ) : (
           <ul className="clips-groups">
+            {montages.length > 0 && !picking && (
+              <li className="clips-group">
+                <div className="clips-group-head static">
+                  <Clapperboard size={20} className="montage-icon" />
+                  <span className="game-main">
+                    <strong>Montages</strong>
+                  </span>
+                  <span className="muted small num">{montages.length}</span>
+                </div>
+                <ul className="clip-list">
+                  {montages.map((m) => (
+                    <li key={m.file} className={playing === `m:${m.file}` ? "active" : ""}>
+                      <button className="clip-main" onClick={() => setPlaying(`m:${m.file}`)} title="Play">
+                        <span className="clip-label">{m.title}</span>
+                        <span className="muted small">{montageLine(m)}</span>
+                      </button>
+                      <span className="clip-actions">
+                        <button
+                          className="icon-btn"
+                          title="Copy file (paste with Ctrl+V)"
+                          onClick={() =>
+                            act(async () => {
+                              await montageAction(m.file, "copy");
+                              setNotice(`“${m.title}” is copied — paste it anywhere with Ctrl+V.`);
+                            })
+                          }
+                        >
+                          <Copy size={15} />
+                        </button>
+                        <button className="icon-btn" title="Open in video player" onClick={() => act(() => montageAction(m.file, "open"))}>
+                          <ExternalLink size={15} />
+                        </button>
+                        <button className="icon-btn" title="Show in folder" onClick={() => act(() => montageAction(m.file, "reveal"))}>
+                          <FolderOpen size={15} />
+                        </button>
+                        <button className="icon-btn danger" title="Delete montage" onClick={() => removeMontage(m)}>
+                          <Trash2 size={15} />
+                        </button>
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              </li>
+            )}
             {shown.map((g) =>
               g.clips.length === 1 ? (
                 <li key={g.game.id}>
@@ -342,6 +495,10 @@ export default function ClipsPage({ onOpenGame }: { onOpenGame: (id: string) => 
 
 function ResultBar({ game }: { game: GameSummary }) {
   return <span className={`result-bar ${game.result === "Win" ? "win" : game.result === "Lose" ? "loss" : ""}`} />;
+}
+
+function montageLine(m: Montage) {
+  return `${(m.bytes / 1e6).toFixed(m.bytes < 1e8 ? 1 : 0)} MB · ${new Date(m.createdAt).toLocaleDateString()}`;
 }
 
 function gameLine(g: GameSummary) {

@@ -58,6 +58,9 @@ fn shift_times(record: &mut GameRecord, trimmed: f64, game_start: Option<f64>, h
     for b in &mut record.bookmarks {
         *b = (*b - trimmed).max(0.0);
     }
+    for m in &mut record.markers {
+        m.time = (m.time - trimmed).max(0.0);
+    }
     for c in &mut record.clips {
         c.start = (c.start - trimmed).max(0.0);
         c.end = (c.end - trimmed).max(0.0);
@@ -236,11 +239,13 @@ mod tests {
         let mut r = GameRecord::new(&json!({}));
         r.game_time_offset = Some(5.07);
         r.bookmarks = vec![10.0, 100.0];
+        r.markers = vec![crate::session::Marker { time: 50.8, text: "recall".into() }];
         // Loading screen recording: offset comes from the detected start.
         shift_times(&mut r, 30.8, Some(31.0), true);
         assert!((r.game_time_offset.unwrap() - (31.0 - SAMPLE_HALF - 30.8)).abs() < 1e-9);
         assert_eq!(r.bookmarks[0], 0.0);
         assert!((r.bookmarks[1] - 69.2).abs() < 1e-9);
+        assert!((r.markers[0].time - 20.0).abs() < 1e-9);
 
         let mut r = GameRecord::new(&json!({}));
         r.game_time_offset = Some(-3.0);

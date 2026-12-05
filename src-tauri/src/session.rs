@@ -77,6 +77,24 @@ pub struct GameRecord {
     pub rank_before: Option<Vec<crate::rank::RankEntry>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rank_after: Option<Vec<crate::rank::RankEntry>>,
+    /// The recording was re-encoded smaller (storage settings).
+    #[serde(default)]
+    pub video_shrunk: bool,
+    /// The player's own notes on the game.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub notes: String,
+    /// Notes at a moment in the recording (also set with the marker hotkey).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub markers: Vec<Marker>,
+}
+
+/// A note at a moment of the recording.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Marker {
+    /// Video seconds.
+    pub time: f64,
+    pub text: String,
 }
 
 impl GameRecord {
@@ -113,6 +131,9 @@ impl GameRecord {
             video_finalized: false,
             rank_before: None,
             rank_after: None,
+            video_shrunk: false,
+            notes: String::new(),
+            markers: Vec::new(),
         }
     }
 

@@ -148,11 +148,14 @@ impl ModeSettings {
 pub struct StorageSettings {
     /// Cap for full recordings in GB; 0 = unlimited. Clips don't count.
     pub max_recordings_gb: f64,
+    /// Re-encode recordings older than this many days to a smaller size
+    /// (720p, 30 fps); 0 = off. Favourites are left alone.
+    pub shrink_after_days: u32,
 }
 
 impl Default for StorageSettings {
     fn default() -> Self {
-        Self { max_recordings_gb: 100.0 }
+        Self { max_recordings_gb: 100.0, shrink_after_days: 0 }
     }
 }
 
@@ -170,11 +173,13 @@ pub struct HotkeySettings {
     pub shortcut: String,
     /// How many seconds before the key press to keep.
     pub seconds: u32,
+    /// Drops a marker (a note to fill in later) at the current moment; empty = off.
+    pub marker_shortcut: String,
 }
 
 impl Default for HotkeySettings {
     fn default() -> Self {
-        Self { enabled: true, shortcut: "Alt+F8".into(), seconds: 30 }
+        Self { enabled: true, shortcut: "Alt+F8".into(), seconds: 30, marker_shortcut: "Alt+F9".into() }
     }
 }
 
@@ -229,8 +234,18 @@ impl Settings {
         if self.storage.max_recordings_gb < 0.0 || !self.storage.max_recordings_gb.is_finite() {
             bail!("storage limit must be 0 (unlimited) or more");
         }
+        if self.storage.shrink_after_days > 3650 {
+            bail!("shrink age must be at most 3650 days");
+        }
         if self.hotkey.enabled {
             crate::desktop::parse_shortcut(&self.hotkey.shortcut)?;
+        }
+        let marker = self.hotkey.marker_shortcut.trim();
+        if !marker.is_empty() {
+            let parsed = crate::desktop::parse_shortcut(marker)?;
+            if self.hotkey.enabled && crate::desktop::parse_shortcut(&self.hotkey.shortcut)? == parsed {
+                bail!("the marker hotkey must differ from the clip hotkey");
+            }
         }
         if !(5..=300).contains(&self.hotkey.seconds) {
             bail!("hotkey clip length must be 5–300 seconds");
@@ -342,9 +357,9 @@ mod tests {
 
     #[test]
     fn zero_cap_means_unlimited() {
-        let s = StorageSettings { max_recordings_gb: 0.0 };
+        let s = StorageSettings { max_recordings_gb: 0.0, ..Default::default() };
         assert_eq!(s.cap_bytes(), None);
-        let s = StorageSettings { max_recordings_gb: 1.0 };
+        let s = StorageSettings { max_recordings_gb: 1.0, ..Default::default() };
         assert_eq!(s.cap_bytes(), Some(1 << 30));
     }
 }

@@ -11,13 +11,16 @@ mod items;
 mod lcu;
 mod live;
 mod media_server;
+mod montage;
 mod obs_recorder;
 mod rank;
 mod recorder;
 mod session;
 mod settings;
+mod shrink;
 mod stats;
 mod storage;
+mod thumbs;
 mod update_check;
 mod uploads;
 mod watcher;
@@ -71,6 +74,9 @@ struct GameSummary {
     cloud_video: bool,
     /// How many of the game's clips are backed up.
     cloud_clips: usize,
+    /// Game notes and marker texts, for searching.
+    notes: String,
+    marker_count: usize,
 }
 
 impl GameSummary {
@@ -91,6 +97,12 @@ impl GameSummary {
                 .iter()
                 .filter(|c| r.uploaded.iter().any(|u| u.path == format!("{}/{}", clips::CLIPS_DIR, c.file)))
                 .count(),
+            notes: std::iter::once(r.notes.as_str())
+                .chain(r.markers.iter().map(|m| m.text.as_str()))
+                .filter(|t| !t.trim().is_empty())
+                .collect::<Vec<_>>()
+                .join("\n"),
+            marker_count: r.markers.len(),
             id: r.id,
             started_at: r.started_at,
             ended_at: r.ended_at,
@@ -685,6 +697,98 @@ fn open_clip(root: State<'_, RecordingsRoot>, id: String, file: String) -> Resul
     tauri_plugin_opener::open_path(path, None::<&str>).map_err(|e| e.to_string())
 }
 
+const MAX_NOTES: usize = 10_000;
+const MAX_MARKERS: usize = 500;
+const MAX_MARKER_TEXT: usize = 500;
+
+/// Save a game's notes and markers (replacing both).
+#[tauri::command]
+async fn save_notes(
+    root: State<'_, RecordingsRoot>,
+    id: String,
+    notes: String,
+    mut markers: Vec<session::Marker>,
+) -> Result<(), String> {
+    if !valid_id(&id) {
+        return Err("invalid game id".into());
+    }
+    if notes.chars().count() > MAX_NOTES
+        || markers.len() > MAX_MARKERS
+        || markers.iter().any(|m| m.text.chars().count() > MAX_MARKER_TEXT || !m.time.is_finite() || m.time < 0.0)
+    {
+        return Err("notes are too long".into());
+    }
+    markers.sort_by(|a, b| a.time.total_cmp(&b.time));
+    let root = root.path();
+    blocking(move || {
+        clips::update_record(&root, &id, |r| {
+            r.notes = notes;
+            r.markers = markers;
+            Ok(())
+        })
+    })
+    .await
+}
+
+/// Join clips (in order) into a new montage video.
+#[tauri::command]
+async fn make_montage(
+    root: State<'_, RecordingsRoot>,
+    ffmpeg: State<'_, FfmpegState>,
+    parts: Vec<montage::Part>,
+    title: String,
+    fade: bool,
+) -> Result<montage::Montage, String> {
+    let ffmpeg = ffmpeg.get()?;
+    let settings = root.0.get();
+    blocking(move || montage::create(&ffmpeg, &settings.recordings_dir, &settings.video, &parts, &title, fade)).await
+}
+
+#[tauri::command]
+async fn list_montages(root: State<'_, RecordingsRoot>) -> Result<Vec<montage::Montage>, String> {
+    let root = root.path();
+    blocking(move || Ok(montage::list(&root))).await
+}
+
+#[tauri::command]
+async fn delete_montage(root: State<'_, RecordingsRoot>, file: String) -> Result<(), String> {
+    let root = root.path();
+    blocking(move || montage::delete(&root, &file)).await
+}
+
+/// `action`: "open" (default player), "reveal" (Explorer) or "copy" (clipboard).
+#[tauri::command]
+fn montage_action(root: State<'_, RecordingsRoot>, file: String, action: String) -> Result<(), String> {
+    let path = montage::file_path(&root.path(), &file).map_err(|e| format!("{e:#}"))?;
+    match action.as_str() {
+        "open" => tauri_plugin_opener::open_path(path, None::<&str>).map_err(|e| e.to_string()),
+        "reveal" => tauri_plugin_opener::reveal_item_in_dir(path).map_err(|e| e.to_string()),
+        "copy" => copy_file_to_clipboard(&path),
+        _ => Err("unknown action".into()),
+    }
+}
+
+/// Preview image of a game (`clip` empty) or clip; `None` when there's nothing to grab from.
+#[tauri::command]
+async fn thumbnail(
+    root: State<'_, RecordingsRoot>,
+    ffmpeg: State<'_, FfmpegState>,
+    id: String,
+    clip: Option<String>,
+) -> Result<Option<String>, String> {
+    if !valid_id(&id) || clip.as_deref().is_some_and(|c| c.contains(['/', '\\']) || c.contains("..")) {
+        return Err("invalid thumbnail request".into());
+    }
+    let (root, ffmpeg) = (root.path(), ffmpeg.0.clone());
+    blocking(move || {
+        let Some(ffmpeg) = ffmpeg else { return Ok(None) };
+        let record = load_record(&root, &id).map_err(anyhow::Error::msg)?;
+        let path = thumbs::thumbnail(&ffmpeg, &root, &record, clip.as_deref())?;
+        Ok(path.map(|p| p.display().to_string()))
+    })
+    .await
+}
+
 /// Show a clip (or the game folder when `file` is empty) in Explorer.
 #[tauri::command]
 fn reveal_clip(root: State<'_, RecordingsRoot>, id: String, file: String) -> Result<(), String> {
@@ -787,6 +891,9 @@ pub fn run() {
             app.manage(uploads::Uploads::start(app.handle().clone(), store.clone(), queue_file));
 
             update_check::spawn(app.handle().clone(), store.clone());
+            if let Some(ffmpeg) = &ffmpeg {
+                shrink::spawn(app.handle().clone(), store.clone(), ffmpeg.clone());
+            }
             let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
             app.manage(desktop::WatcherChannel(tx));
             let watcher = Watcher::new(app.handle().clone(), recorder, ffmpeg, store, rx)?;
@@ -818,6 +925,12 @@ pub fn run() {
             recordings_root,
             list_games,
             list_clips,
+            thumbnail,
+            save_notes,
+            make_montage,
+            list_montages,
+            delete_montage,
+            montage_action,
             get_game,
             pending_update,
             changelog,

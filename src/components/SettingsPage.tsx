@@ -319,6 +319,29 @@ export default function SettingsPage({ recording }: { recording: boolean }) {
             />
             <span className="num">last {draft.hotkey.seconds}s</span>
           </div>
+
+          <label htmlFor="mk-on">Marker hotkey</label>
+          <div className="inline">
+            <label className="check-inline">
+              <input
+                id="mk-on"
+                type="checkbox"
+                checked={!!draft.hotkey.markerShortcut}
+                onChange={(e) =>
+                  update((s) => ({ ...s, hotkey: { ...s.hotkey, markerShortcut: e.target.checked ? "Alt+F9" : "" } }))
+                }
+              />
+              On
+            </label>
+            {!!draft.hotkey.markerShortcut && (
+              <HotkeyInput
+                value={draft.hotkey.markerShortcut}
+                onChange={(markerShortcut) => update((s) => ({ ...s, hotkey: { ...s.hotkey, markerShortcut } }))}
+              />
+            )}
+          </div>
+          <span />
+          <p className="muted small">Drops a marker at that moment, without making a clip. Add a note to it after the game.</p>
         </div>
       </section>
 
@@ -383,13 +406,49 @@ export default function SettingsPage({ recording }: { recording: boolean }) {
               onChange={(e) =>
                 update((s) => ({
                   ...s,
-                  storage: { maxRecordingsGb: Math.max(0, Number(e.target.value) || 0) },
+                  storage: { ...s.storage, maxRecordingsGb: Math.max(0, Number(e.target.value) || 0) },
                 }))
               }
             />
             <span>GB</span>
             <span className="muted small">0 = no limit</span>
           </div>
+
+          <label htmlFor="shrink">Shrink old recordings</label>
+          <div className="inline">
+            <label className="check-inline">
+              <input
+                id="shrink"
+                type="checkbox"
+                checked={(draft.storage.shrinkAfterDays ?? 0) > 0}
+                onChange={(e) =>
+                  update((s) => ({ ...s, storage: { ...s.storage, shrinkAfterDays: e.target.checked ? 14 : 0 } }))
+                }
+              />
+              after
+            </label>
+            <input
+              className="input num"
+              type="number"
+              min={1}
+              max={3650}
+              disabled={(draft.storage.shrinkAfterDays ?? 0) === 0}
+              value={draft.storage.shrinkAfterDays || 14}
+              onChange={(e) =>
+                update((s) => ({
+                  ...s,
+                  storage: { ...s.storage, shrinkAfterDays: Math.min(3650, Math.max(1, Math.round(Number(e.target.value) || 1))) },
+                }))
+              }
+            />
+            <span>days</span>
+          </div>
+          <span />
+          <p className="muted small">
+            Re-encodes older recordings to 720p and 30 fps (usually a quarter of the size or less) so you can keep more
+            of them before the limit deletes any. Runs in the background, never during a game. Favourites are left
+            alone.
+          </p>
         </div>
 
         {draft.recordingsDir !== initial.recordingsDir && (
