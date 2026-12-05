@@ -312,6 +312,25 @@ export const QUEUES: Record<number, string> = {
 export const queueName = (id: number | null) =>
   id == null ? "Unknown" : (QUEUES[id] ?? `Queue ${id}`);
 
+/** Live Client / LCU game modes → readable names. */
+export const MODES: Record<string, string> = {
+  CLASSIC: "Summoner's Rift",
+  ARAM: "ARAM",
+  CHERRY: "Arena",
+  URF: "URF",
+  ARURF: "ARURF",
+  ONEFORALL: "One for All",
+  NEXUSBLITZ: "Nexus Blitz",
+  ULTBOOK: "Ultimate Spellbook",
+  STRAWBERRY: "Swarm",
+  SWIFTPLAY: "Swiftplay",
+  PRACTICETOOL: "Practice Tool",
+  TUTORIAL: "Tutorial",
+};
+
+export const modeName = (mode: string | null) =>
+  !mode ? "Unknown" : (MODES[mode] ?? mode.charAt(0) + mode.slice(1).toLowerCase());
+
 export const formatTime = (seconds: number) => {
   const s = Math.max(0, Math.floor(seconds));
   const h = Math.floor(s / 3600);
