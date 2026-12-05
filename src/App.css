@@ -1382,6 +1382,56 @@ input[type="checkbox"] {
   white-space: pre-wrap;
 }
 
+.changelog {
+  margin-top: 16px;
+  border-top: 1px solid var(--border);
+  padding-top: 12px;
+}
+
+.changelog h3 {
+  margin: 0 0 8px;
+  font-size: 15px;
+}
+
+.changelog-note {
+  margin-top: 12px;
+}
+
+.changelog-release {
+  padding: 8px 0 10px;
+}
+
+.changelog-release + .changelog-release {
+  border-top: 1px solid var(--border);
+}
+
+.changelog-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.changelog-release.newer .changelog-head strong {
+  color: var(--accent);
+}
+
+.pill.new {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+
+.changelog-release ul {
+  margin: 6px 0 0;
+  padding-left: 20px;
+  font-size: 14px;
+}
+
+.changelog-release ul ul {
+  margin: 2px 0 4px;
+  color: var(--muted);
+  font-size: 13px;
+}
+
 /* Champion & item icons */
 
 .champ-icon {

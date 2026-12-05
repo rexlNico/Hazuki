@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { getVersion } from "@tauri-apps/api/app";
 import { check, type Update } from "@tauri-apps/plugin-updater";
 import { relaunch } from "@tauri-apps/plugin-process";
-import { onUpdateAvailable, pendingUpdate } from "../api";
+import { changelog, compareVersions, onUpdateAvailable, pendingUpdate, type ReleaseInfo } from "../api";
 
 type UpdateState =
   | { kind: "idle" }
@@ -130,9 +130,70 @@ export function UpdateSettings({ recording }: { recording: boolean }) {
         )}
         {state.kind === "error" && <span className="error small">{state.message}</span>}
       </div>
-      {state.kind === "available" && state.update.body && (
-        <pre className="release-notes">{state.update.body}</pre>
-      )}
+      <Changelog installed={version} />
     </section>
+  );
+}
+
+/** Releases shown before "Show older". */
+const RECENT = 5;
+
+/** What changed in each release (its commits), newest first. */
+function Changelog({ installed }: { installed: string }) {
+  const [releases, setReleases] = useState<ReleaseInfo[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [all, setAll] = useState(false);
+
+  useEffect(() => {
+    changelog()
+      .then(setReleases)
+      .catch((e) => setError(String(e)));
+  }, []);
+
+  if (error) return <p className="muted small changelog-note">Couldn't load the change history: {error}</p>;
+  if (!releases) return <p className="muted small changelog-note">Loading what's new…</p>;
+  if (releases.length === 0) return null;
+
+  const shown = all ? releases : releases.slice(0, RECENT);
+  return (
+    <div className="changelog">
+      <h3>What's new</h3>
+      {shown.map((r) => {
+        const cmp = installed ? compareVersions(r.version, installed) : -1;
+        return (
+          <section key={r.version} className={`changelog-release ${cmp > 0 ? "newer" : ""}`}>
+            <div className="changelog-head">
+              <strong>{r.version}</strong>
+              {cmp === 0 && <span className="pill ok">Installed</span>}
+              {cmp > 0 && <span className="pill new">New</span>}
+              <span className="muted small">{r.date ? new Date(r.date).toLocaleDateString() : ""}</span>
+            </div>
+            {r.changes.length === 0 ? (
+              <p className="muted small">No listed changes.</p>
+            ) : (
+              <ul>
+                {r.changes.map((c, i) => (
+                  <li key={i}>
+                    {c.title}
+                    {c.details.length > 0 && (
+                      <ul>
+                        {c.details.map((d, j) => (
+                          <li key={j}>{d}</li>
+                        ))}
+                      </ul>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </section>
+        );
+      })}
+      {releases.length > RECENT && (
+        <button className="btn ghost small" onClick={() => setAll(!all)}>
+          {all ? "Show fewer" : `Show older (${releases.length - RECENT})`}
+        </button>
+      )}
+    </div>
   );
 }

@@ -326,6 +326,29 @@ export const audioInputDevices = () => invoke<AudioDevice[]>("audio_input_device
 
 /** Version found by the background update check, if any. */
 export const pendingUpdate = () => invoke<string | null>("pending_update");
+
+export interface ReleaseChange {
+  title: string;
+  details: string[];
+}
+export interface ReleaseInfo {
+  version: string;
+  date: string;
+  changes: ReleaseChange[];
+}
+/** Recent releases with their commits, newest first (from GitHub). */
+export const changelog = () => invoke<ReleaseInfo[]>("changelog");
+
+/** -1 / 0 / 1 for dotted version numbers ("0.1.10" > "0.1.9"). */
+export function compareVersions(a: string, b: string): number {
+  const pa = a.split(".").map((n) => parseInt(n, 10) || 0);
+  const pb = b.split(".").map((n) => parseInt(n, 10) || 0);
+  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+    const d = (pa[i] ?? 0) - (pb[i] ?? 0);
+    if (d) return Math.sign(d);
+  }
+  return 0;
+}
 export const onUpdateAvailable = (cb: (version: string) => void): Promise<UnlistenFn> =>
   listen<string>("hazuki://update-available", (e) => cb(e.payload));
 

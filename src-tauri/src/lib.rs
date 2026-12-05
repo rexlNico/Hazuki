@@ -1,4 +1,5 @@
 mod audio_devices;
+mod changelog;
 mod clips;
 mod cloud;
 mod desktop;
@@ -147,6 +148,12 @@ async fn audio_input_devices() -> Result<Vec<audio_devices::AudioDevice>, String
 }
 
 /// Version of an update found by the background check, if any.
+/// Recent releases and the changes in each, newest first.
+#[tauri::command]
+async fn changelog() -> Result<Vec<changelog::Release>, String> {
+    changelog::releases().await.map_err(|e| format!("{e:#}"))
+}
+
 #[tauri::command]
 fn pending_update(pending: State<'_, update_check::PendingUpdate>) -> Option<String> {
     pending.0.lock().unwrap().clone()
@@ -813,6 +820,7 @@ pub fn run() {
             list_clips,
             get_game,
             pending_update,
+            changelog,
             audio_input_devices,
             audio_track,
             generate_clips,
