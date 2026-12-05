@@ -438,13 +438,13 @@ function GameBody({ detail, reload }: { detail: GameDetail; reload: () => void }
           onPlay={setPlayingClip}
           reload={reload}
         />
+        <StatsPanel detail={detail} />
         <BuildOrder
           build={record.build ?? []}
           canSeek={!!detail.videoPath}
           // Game clock → video time, starting a moment before the purchase.
           onSeek={(gameTime) => userSeek(Math.max(0, gameTime + (record.gameTimeOffset ?? 0) - 3))}
         />
-        <StatsPanel detail={detail} />
       </aside>
     </div>
   );
