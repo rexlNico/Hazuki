@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { UpdateSettings } from "./Updates";
 import CloudSettings from "./CloudSettings";
+import Troubleshooting from "./Troubleshooting";
 import {
   formatBytes,
   getSettings,
@@ -146,6 +147,16 @@ export default function SettingsPage({ recording }: { recording: boolean }) {
             <span className="num">{(draft.video.bitrateKbps / 1000).toFixed(0)} Mbps</span>
             <span className="muted small">≈ {formatBytes((draft.video.bitrateKbps * 1000 * 60 * 30) / 8)} per 30 min</span>
           </div>
+        </div>
+        <div className="checks video-checks">
+          <label>
+            <input
+              type="checkbox"
+              checked={draft.video.skipLoadingScreen}
+              onChange={(e) => update((s) => ({ ...s, video: { ...s.video, skipLoadingScreen: e.target.checked } }))}
+            />
+            Skip the loading screen (start recording when the game clock starts; saves space)
+          </label>
         </div>
         {videoChanged && <p className="muted small">Video changes apply from the next game.</p>}
       </section>
@@ -337,6 +348,8 @@ export default function SettingsPage({ recording }: { recording: boolean }) {
       <CloudSettings draft={draft} update={update} />
 
       <UpdateSettings recording={recording} />
+
+      <Troubleshooting />
     </main>
   );
 }

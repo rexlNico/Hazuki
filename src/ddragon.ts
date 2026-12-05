@@ -7,13 +7,15 @@
 import { useEffect, useState } from "react";
 
 const BASE = "https://ddragon.leagueoflegends.com";
-const CACHE_KEY = "hazuki.ddragon.v1";
+const CACHE_KEY = "hazuki.ddragon.v2";
 const TTL_MS = 6 * 60 * 60 * 1000;
 
 export interface DDragon {
   version: string;
   /** Normalized display name / asset id → asset id (e.g. "wukong" → "MonkeyKing"). */
   champions: Record<string, string>;
+  /** Ids of completed items (nothing builds out of them, 1000+ gold). */
+  finishedItems: number[];
 }
 
 /** "Cho'Gath" → "chogath", "Nunu & Willump" → "nunuwillump". */
@@ -48,7 +50,18 @@ async function fetchDDragon(): Promise<DDragon> {
     champions[normalize(c.name)] = c.id;
     champions[normalize(c.id)] = c.id;
   }
-  return { version, champions };
+  let finishedItems: number[] = [];
+  try {
+    const items: Record<string, { into?: string[]; gold?: { total: number; purchasable: boolean } }> = (
+      await (await fetch(`${BASE}/cdn/${version}/data/en_US/item.json`)).json()
+    ).data;
+    finishedItems = Object.entries(items)
+      .filter(([, i]) => !i.into?.length && i.gold?.purchasable && i.gold.total >= 1000)
+      .map(([id]) => Number(id));
+  } catch {
+    // Item data is optional (only used to pick out finished items).
+  }
+  return { version, champions, finishedItems };
 }
 
 let loading: Promise<DDragon | null> | null = null;

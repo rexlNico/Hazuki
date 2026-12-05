@@ -63,7 +63,19 @@ export interface Highlight {
 export type Json = any;
 
 export type ClipKind = "auto" | "manual" | "hotkey";
-export type AudioChoice = "all" | "game";
+/** Which recorded sources go into an exported clip. */
+export interface AudioChoice {
+  game: boolean;
+  mic: boolean;
+  discord: boolean;
+}
+
+/** Discord upload limits in MB (free, Nitro Basic, Nitro). */
+export const DISCORD_LIMITS: { mb: number; label: string }[] = [
+  { mb: 10, label: "Discord (10 MB)" },
+  { mb: 50, label: "Nitro Basic (50 MB)" },
+  { mb: 500, label: "Nitro (500 MB)" },
+];
 
 export interface Clip {
   file: string;
@@ -111,6 +123,28 @@ export interface GameDetail {
   highlights: Highlight[];
   videoPath: string | null;
   clipsDir: string;
+  /** Separate audio tracks in the recording: "game", "mic", "discord". */
+  audioTracks: string[];
+}
+
+export interface GameStats {
+  id: string;
+  startedAt: string;
+  queueId: number | null;
+  gameMode: string | null;
+  champion: string | null;
+  result: string | null;
+  kills: number | null;
+  deaths: number | null;
+  assists: number | null;
+  cs: number | null;
+  /** Seconds. */
+  duration: number | null;
+  damage: number | null;
+  gold: number | null;
+  vision: number | null;
+  /** Final inventory item ids (no consumables or trinket). */
+  items: number[];
 }
 
 export type CloudProvider = "none" | "nextcloud" | "s3";
@@ -162,7 +196,7 @@ export interface UploadedFile {
 
 export interface Settings {
   recordingsDir: string;
-  video: { width: number; height: number; fps: number; bitrateKbps: number };
+  video: { width: number; height: number; fps: number; bitrateKbps: number; skipLoadingScreen: boolean };
   audio: { recordMic: boolean; recordDiscord: boolean };
   modes: {
     ranked: boolean;
@@ -229,8 +263,19 @@ export const exportClip = (args: {
   start: number;
   end: number;
   audio: AudioChoice;
+  /** Keep the file under this many MB (null = full quality). */
+  maxMb: number | null;
   label: string;
 }) => invoke<Clip>("export_clip", args);
+/** Make a size-limited copy for Discord and put it on the clipboard. Returns its path. */
+export const shareClip = (id: string, file: string, maxMb: number) =>
+  invoke<string>("share_clip", { id, file, maxMb });
+export const copyClip = (id: string, file: string) => invoke<void>("copy_clip", { id, file });
+export const gameStats = () => invoke<GameStats[]>("game_stats");
+export const readLog = (lines: number) => invoke<string[]>("read_log", { lines });
+export const openLogFolder = () => invoke<void>("open_log_folder");
+/** Writes a report file, reveals it and opens a GitHub issue. Returns the file path. */
+export const reportProblem = () => invoke<string>("report_problem");
 export const deleteClip = (id: string, file: string) => invoke<void>("delete_clip", { id, file });
 export const openClip = (id: string, file: string) => invoke<void>("open_clip", { id, file });
 export const revealClip = (id: string, file = "") => invoke<void>("reveal_clip", { id, file });

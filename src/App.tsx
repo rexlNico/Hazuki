@@ -3,12 +3,13 @@ import Library from "./components/Library";
 import GameView from "./components/GameView";
 import SettingsPage from "./components/SettingsPage";
 import UploadsPage from "./components/UploadsPage";
+import StatsPage from "./components/StatsPage";
 import { UpdateBanner } from "./components/Updates";
 import { isActive, percent, useCloudEnabled, useUploads } from "./uploads";
 import { getStatus, onStatus, type Status } from "./api";
 import "./App.css";
 
-type Page = { name: "library" } | { name: "game"; id: string } | { name: "settings" } | { name: "uploads" };
+type Page = { name: "library" } | { name: "game"; id: string } | { name: "settings" } | { name: "uploads" } | { name: "stats" };
 
 export default function App() {
   const [page, setPage] = useState<Page>({ name: "library" });
@@ -36,6 +37,9 @@ export default function App() {
           onClick={() => setPage({ name: "library" })}
         >
           Library
+        </button>
+        <button className={`tab ${page.name === "stats" ? "active" : ""}`} onClick={() => setPage({ name: "stats" })}>
+          Stats
         </button>
         {(cloudEnabled || active.length > 0) && (
           <button
@@ -76,6 +80,7 @@ export default function App() {
         <GameView id={page.id} onBack={() => setPage({ name: "library" })} />
       )}
       {page.name === "settings" && <SettingsPage recording={!!status?.recording} />}
+      {page.name === "stats" && <StatsPage onOpenGame={(id) => setPage({ name: "game", id })} />}
       {page.name === "uploads" && <UploadsPage onOpenGame={(id) => setPage({ name: "game", id })} />}
     </div>
   );

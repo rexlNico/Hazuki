@@ -1,6 +1,6 @@
 [package]
 name = "hazuki"
-version = "0.1.4"
+version = "0.1.5"
 description = "Automatic League of Legends game recorder"
 license = "GPL-3.0-or-later"
 repository = "https://github.com/rexlNico/Hazuki"
@@ -48,6 +48,7 @@ tauri-plugin-process = "2.4.0"
 keyring = "4"
 rust-s3 = { version = "0.39", default-features = false, features = ["tokio-rustls-tls", "fail-on-err"] }
 futures-util = "0.3"
+clipboard-win = "5"
 
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration

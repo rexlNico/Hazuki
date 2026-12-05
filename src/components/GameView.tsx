@@ -1,12 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ExternalLink, FolderOpen, Scissors, Trash2 } from "lucide-react";
+import { Copy, ExternalLink, FolderOpen, LoaderCircle, Scissors, Send, Trash2 } from "lucide-react";
 import { ChampionIcon, ClipKindIcon, ItemIcon, MomentIcon } from "./Icons";
 import BuildOrder from "./BuildOrder";
 import CloudButton from "./CloudButton";
 import { uploadOf, useCloudEnabled, useUploads } from "../uploads";
 import {
   clipSrc,
+  copyClip,
   deleteClip,
+  DISCORD_LIMITS,
   deleteCloud,
   deleteGame,
   deleteRecording,
@@ -19,6 +21,7 @@ import {
   queueName,
   revealClip,
   setFavorite,
+  shareClip,
   uploadClip,
   uploadRecording,
   videoSrc,
@@ -296,6 +299,7 @@ function GameBody({ detail, reload }: { detail: GameDetail; reload: () => void }
             {range && (
               <ClipEditor
                 gameId={gameId}
+                audioTracks={detail.audioTracks}
                 range={range}
                 duration={duration}
                 time={time}
@@ -380,8 +384,11 @@ function Timeline(props: {
   );
 }
 
+const TRACK_LABEL: Record<string, string> = { game: "Game", mic: "Microphone", discord: "Discord" };
+
 function ClipEditor(props: {
   gameId: string;
+  audioTracks: string[];
   range: Range;
   duration: number;
   time: number;
@@ -393,7 +400,8 @@ function ClipEditor(props: {
 }) {
   const { gameId, range, duration, time, onChange, onPreview, onClose, onExported } = props;
   const [label, setLabel] = useState(props.defaultLabel);
-  const [audio, setAudio] = useState<AudioChoice>("all");
+  const [audio, setAudio] = useState<AudioChoice>({ game: true, mic: true, discord: true });
+  const [maxMb, setMaxMb] = useState<number | null>(null);
   const [state, setState] = useState<{ busy: boolean; message?: string; error?: boolean }>({ busy: false });
 
   // Keep the label in sync when a different highlight is loaded into the editor.
@@ -410,7 +418,7 @@ function ClipEditor(props: {
   const run = async () => {
     setState({ busy: true, message: "Exporting…" });
     try {
-      const clip = await exportClip({ id: gameId, ...range, audio, label });
+      const clip = await exportClip({ id: gameId, ...range, audio, maxMb, label });
       setState({ busy: false, message: `Saved “${clip.label}”` });
       onExported();
     } catch (e) {
@@ -466,9 +474,30 @@ function ClipEditor(props: {
         />
 
         <span className="muted">Audio</span>
-        <select value={audio} onChange={(e) => setAudio(e.target.value as AudioChoice)}>
-          <option value="all">Everything (game + mic + Discord)</option>
-          <option value="game">Game sound only</option>
+        <div className="checks row">
+          {props.audioTracks.map((t) => (
+            <label key={t}>
+              <input
+                type="checkbox"
+                checked={audio[t as keyof AudioChoice] ?? false}
+                onChange={(e) => setAudio({ ...audio, [t]: e.target.checked })}
+              />
+              {TRACK_LABEL[t] ?? t}
+            </label>
+          ))}
+          {props.audioTracks.every((t) => !audio[t as keyof AudioChoice]) && (
+            <span className="muted small">No sound</span>
+          )}
+        </div>
+
+        <span className="muted">Size</span>
+        <select value={maxMb ?? ""} onChange={(e) => setMaxMb(e.target.value ? Number(e.target.value) : null)}>
+          <option value="">Full quality</option>
+          {DISCORD_LIMITS.map((l) => (
+            <option key={l.mb} value={l.mb}>
+              Fit for {l.label}
+            </option>
+          ))}
         </select>
       </div>
 
@@ -544,12 +573,18 @@ function ClipList(props: {
   const uploads = useUploads();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  /** Clip whose Discord menu is open. */
+  const [shareMenu, setShareMenu] = useState<string | null>(null);
+  /** Clip currently being converted for Discord. */
+  const [sharing, setSharing] = useState<string | null>(null);
 
   const clips = [...record.clips].sort((a, b) => a.start - b.start);
   const hasAuto = clips.some((c) => c.kind === "auto");
 
   const act = async (fn: () => Promise<unknown>) => {
     setError(null);
+    setNotice(null);
     try {
       await fn();
     } catch (e) {
@@ -566,6 +601,24 @@ function ClipList(props: {
       } finally {
         setBusy(false);
       }
+    });
+
+  const share = (c: Clip, mb: number) =>
+    act(async () => {
+      setShareMenu(null);
+      setSharing(c.file);
+      try {
+        await shareClip(record.id, c.file, mb);
+        setNotice(`“${c.label}” (under ${mb} MB) is copied — paste it into Discord with Ctrl+V.`);
+      } finally {
+        setSharing(null);
+      }
+    });
+
+  const copy = (c: Clip) =>
+    act(async () => {
+      await copyClip(record.id, c.file);
+      setNotice(`“${c.label}” is copied — paste it anywhere with Ctrl+V.`);
     });
 
   const remove = (c: Clip) =>
@@ -594,7 +647,7 @@ function ClipList(props: {
         </p>
       ) : (
         <ul className="clip-list">
-          {clips.map((c) => (
+          {clips.flatMap((c) => [
             <li key={c.file} className={playing?.file === c.file ? "active" : ""}>
               <ClipKindIcon kind={c.kind} />
               <button className="clip-main" onClick={() => onPlay(c)} title="Play in Hazuki">
@@ -615,6 +668,18 @@ function ClipList(props: {
                     }}
                   />
                 )}
+                <button
+                  className={`icon-btn ${shareMenu === c.file ? "on" : ""}`}
+                  title="Send to Discord (makes a small copy and puts it on the clipboard)"
+                  disabled={sharing !== null}
+                  aria-expanded={shareMenu === c.file}
+                  onClick={() => setShareMenu(shareMenu === c.file ? null : c.file)}
+                >
+                  {sharing === c.file ? <LoaderCircle size={15} className="spin" /> : <Send size={15} />}
+                </button>
+                <button className="icon-btn" title="Copy file (paste with Ctrl+V)" onClick={() => copy(c)}>
+                  <Copy size={15} />
+                </button>
                 <button className="icon-btn" title="Open in video player" onClick={() => act(() => openClip(record.id, c.file))}>
                   <ExternalLink size={15} />
                 </button>
@@ -625,10 +690,22 @@ function ClipList(props: {
                   <Trash2 size={15} />
                 </button>
               </span>
-            </li>
-          ))}
+            </li>,
+            shareMenu === c.file && (
+              <li key={`${c.file}-share`} className="share-row">
+                <span className="muted small">Fit for</span>
+                {DISCORD_LIMITS.map((l) => (
+                  <button key={l.mb} className="btn ghost small" onClick={() => share(c, l.mb)}>
+                    {l.label}
+                  </button>
+                ))}
+              </li>
+            ),
+          ])}
         </ul>
       )}
+      {sharing && <p className="muted small">Converting for Discord…</p>}
+      {notice && <p className="ok-text small">{notice}</p>}
       {error && <p className="error small">{error}</p>}
     </section>
   );

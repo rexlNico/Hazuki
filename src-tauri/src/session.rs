@@ -60,6 +60,10 @@ pub struct GameRecord {
     /// Files backed up to cloud storage.
     #[serde(default)]
     pub uploaded: Vec<crate::uploads::UploadedFile>,
+    /// Sources of the separate audio tracks after the combined track 0
+    /// (`game`, `mic`, `discord`). `None` for recordings made before this was saved.
+    #[serde(default)]
+    pub audio_tracks: Option<Vec<String>>,
 }
 
 impl GameRecord {
@@ -91,6 +95,7 @@ impl GameRecord {
             bookmarks: Vec::new(),
             build: Vec::new(),
             uploaded: Vec::new(),
+            audio_tracks: None,
         }
     }
 

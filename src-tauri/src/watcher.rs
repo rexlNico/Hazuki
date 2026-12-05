@@ -31,6 +31,9 @@ const DISCOVER_EVERY: Duration = Duration::from_secs(5);
 const SNAPSHOT_EVERY: Duration = Duration::from_secs(2);
 /// Consecutive failed live polls (after it was reachable) that mean the game closed.
 const LIVE_LOST_TICKS: u32 = 10;
+/// Start recording anyway if the game clock hasn't been seen by then
+/// (e.g. the live API is blocked), so a game is never lost.
+const LOADING_TIMEOUT: Duration = Duration::from_secs(240);
 /// How long to wait for end-of-game stats before saving without them.
 const EOG_TIMEOUT: Duration = Duration::from_secs(90);
 
@@ -58,7 +61,16 @@ struct ActiveGame {
     record: GameRecord,
     /// Recordings folder at game start (settings may change mid-game).
     root: PathBuf,
-    recording_started: Instant,
+    /// When the game phase began (loading screen).
+    entered: Instant,
+    /// When the video started; `None` while waiting out the loading screen
+    /// (or if the recorder failed).
+    recording_started: Option<Instant>,
+    /// A start was tried (successfully or not); don't retry every tick.
+    start_attempted: bool,
+    /// Game clock at the previous poll, to tell a running clock from the
+    /// near-zero value it sits at during the loading screen.
+    last_clock: Option<f64>,
     live_seen: bool,
     live_failures: u32,
     last_snapshot: Option<Instant>,
@@ -151,9 +163,13 @@ impl Watcher {
 
     fn bookmark(&mut self, at: Instant) {
         let settings = self.settings.get();
-        match &mut self.state {
-            State::InGame(game) if game.record.video_file.is_some() => {
-                let t = at.saturating_duration_since(game.recording_started).as_secs_f64();
+        let started = match &self.state {
+            State::InGame(game) if game.record.video_file.is_some() => game.recording_started,
+            _ => None,
+        };
+        match (&mut self.state, started) {
+            (State::InGame(game), Some(started)) => {
+                let t = at.saturating_duration_since(started).as_secs_f64();
                 game.record.bookmarks.push(t);
                 log::info!("clip hotkey at {t:.1}s");
                 desktop::notify(
@@ -163,6 +179,12 @@ impl Watcher {
                     &format!("The last {}s will be cut when the game ends.", settings.hotkey.seconds),
                 );
             }
+            (State::InGame(game), None) if !game.start_attempted => desktop::notify(
+                &self.app,
+                &settings,
+                "Not recording yet",
+                "Recording starts when the game clock starts (after the loading screen).",
+            ),
             _ => desktop::notify(
                 &self.app,
                 &settings,
@@ -219,7 +241,7 @@ impl Watcher {
             Some(lcu) => lcu.gameflow_session().await.unwrap_or_default(),
             None => serde_json::Value::Null,
         };
-        let mut record = GameRecord::new(&session);
+        let record = GameRecord::new(&session);
         let config = self.settings.get();
         let mode = settings::mode_of(record.queue_id, record.game_mode.as_deref());
         if !config.modes.records(mode) {
@@ -238,31 +260,48 @@ impl Watcher {
         if let Err(e) = std::fs::create_dir_all(&dir) {
             log::error!("cannot create {}: {e:#}", dir.display());
         }
+        let mut game = ActiveGame {
+            record,
+            root,
+            entered: Instant::now(),
+            recording_started: None,
+            start_attempted: false,
+            last_clock: None,
+            live_seen: false,
+            live_failures: 0,
+            last_snapshot: None,
+            items: ItemTracker::default(),
+        };
+        if config.video.skip_loading_screen {
+            log::info!("waiting for the game clock to start recording");
+        } else {
+            self.start_recording(&mut game);
+        }
+        State::InGame(game)
+    }
+
+    fn start_recording(&mut self, game: &mut ActiveGame) {
+        game.start_attempted = true;
+        let config = self.settings.get();
+        let mode = settings::mode_of(game.record.queue_id, game.record.game_mode.as_deref());
+        let dir = game.record.dir(&game.root);
         match tokio::task::block_in_place(|| self.recorder.lock().unwrap().start(&dir)) {
             Ok(video) => {
-                record.video_file = video.file_name().map(|n| n.to_string_lossy().into_owned());
-                desktop::notify(&self.app, &self.settings.get(), "Recording started", &format!("{mode:?} game"));
+                game.recording_started = Some(Instant::now());
+                game.record.video_file = video.file_name().map(|n| n.to_string_lossy().into_owned());
+                game.record.audio_tracks = Some(config.audio.tracks());
+                desktop::notify(&self.app, &config, "Recording started", &format!("{mode:?} game"));
             }
             Err(e) => {
                 log::error!("recorder failed to start: {e:#}");
                 desktop::notify(
                     &self.app,
-                    &self.settings.get(),
+                    &config,
                     "Recording failed",
                     "The game is tracked without video. Check the log for details.",
                 );
             }
         }
-
-        State::InGame(ActiveGame {
-            record,
-            root,
-            recording_started: Instant::now(),
-            live_seen: false,
-            live_failures: 0,
-            last_snapshot: None,
-            items: ItemTracker::default(),
-        })
     }
 
     async fn on_in_game(&mut self, mut game: ActiveGame) -> State {
@@ -272,15 +311,27 @@ impl Watcher {
                 game.live_failures = 0;
                 self.merge_events(&mut game.record, events);
 
-                if game.record.game_time_offset.is_none()
-                    && let Ok(t) = self.live.game_time().await {
-                        // gameTime stays 0 during the loading screen.
-                        if t > 0.0 {
-                            let video_t = game.recording_started.elapsed().as_secs_f64();
-                            game.record.game_time_offset = Some(video_t - t);
-                            log::info!("game clock synced: offset {:.2}s", video_t - t);
-                        }
+                let need_clock = !game.start_attempted || game.record.game_time_offset.is_none();
+                // gameTime sits at ~0 (e.g. 0.02) during the loading screen and
+                // only starts counting once everyone has loaded in.
+                if need_clock
+                    && let Ok(t) = self.live.game_time().await
+                    && t > 0.0
+                {
+                    let running = clock_running(game.last_clock, t);
+                    game.last_clock = Some(t);
+                    if !game.start_attempted && running {
+                        log::info!("game clock started at {t:.1}s");
+                        self.start_recording(&mut game);
                     }
+                    if let Some(started) = game.recording_started
+                        && game.record.game_time_offset.is_none()
+                    {
+                        let video_t = started.elapsed().as_secs_f64();
+                        game.record.game_time_offset = Some(video_t - t);
+                        log::info!("game clock synced: offset {:.2}s", video_t - t);
+                    }
+                }
 
                 if game.last_snapshot.is_none_or(|t| t.elapsed() >= SNAPSHOT_EVERY)
                     && let Ok(snapshot) = self.live.all_game_data().await
@@ -292,6 +343,11 @@ impl Watcher {
             }
             Err(_) if game.live_seen => game.live_failures += 1,
             Err(_) => {}
+        }
+
+        if !game.start_attempted && game.entered.elapsed() >= LOADING_TIMEOUT {
+            log::warn!("game clock not seen after {LOADING_TIMEOUT:?}; recording anyway");
+            self.start_recording(&mut game);
         }
 
         let phase_ended = self.lcu.is_some() && !self.in_game_phase();
@@ -450,6 +506,12 @@ impl Watcher {
     }
 }
 
+/// The game clock moved forward since the last poll (polls are ~1 s apart),
+/// or is already well past the loading screen.
+fn clock_running(previous: Option<f64>, now: f64) -> bool {
+    now >= 3.0 || previous.is_some_and(|p| now - p >= 0.3)
+}
+
 /// Feed the latest snapshot's inventory into the build-order tracker.
 fn track_items(game: &mut ActiveGame) {
     let Some(snapshot) = game.record.live_snapshot.as_ref() else { return };
@@ -467,3 +529,19 @@ fn champ_suffix(record: &GameRecord) -> String {
 /// Latest status, readable by the frontend on startup via the `get_status` command.
 #[derive(Default)]
 pub struct SharedStatus(pub std::sync::Mutex<Status>);
+
+#[cfg(test)]
+mod tests {
+    use super::clock_running;
+
+    #[test]
+    fn loading_screen_clock_is_not_running() {
+        // Frozen near zero while loading.
+        assert!(!clock_running(None, 0.02));
+        assert!(!clock_running(Some(0.02), 0.02));
+        // Counting after load.
+        assert!(clock_running(Some(0.02), 0.9));
+        // Hazuki started mid-game.
+        assert!(clock_running(None, 600.0));
+    }
+}

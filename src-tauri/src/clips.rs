@@ -8,11 +8,64 @@ use anyhow::{Context, Result, bail};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-use crate::ffmpeg::{AudioChoice, Ffmpeg};
+use crate::ffmpeg::{AudioMap, Ffmpeg};
 use crate::highlights;
 use crate::session::{GameRecord, RECORD_FILE};
 
 pub const CLIPS_DIR: &str = "clips";
+/// Size-limited copies made for sharing, inside the clips folder.
+pub const SHARE_DIR: &str = "share";
+
+/// Which sources to keep in an exported clip.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AudioChoice {
+    pub game: bool,
+    pub mic: bool,
+    pub discord: bool,
+}
+
+impl AudioChoice {
+    fn includes(&self, track: &str) -> bool {
+        match track {
+            "game" => self.game,
+            "mic" => self.mic,
+            "discord" => self.discord,
+            _ => false,
+        }
+    }
+}
+
+/// The separate audio tracks of a recording (after the combined track 0).
+/// Older records didn't save them, so they are guessed from the file.
+pub fn audio_tracks(ffmpeg: Option<&Ffmpeg>, root: &Path, record: &GameRecord) -> Vec<String> {
+    if let Some(tracks) = &record.audio_tracks {
+        return tracks.clone();
+    }
+    let count = ffmpeg
+        .zip(source_video(root, record).ok())
+        .and_then(|(f, video)| f.audio_stream_count(&video).ok())
+        .unwrap_or(2);
+    // Combined + game, then mic and Discord (mic is the more common one).
+    ["game", "mic", "discord"].iter().take(count.saturating_sub(1)).map(|t| t.to_string()).collect()
+}
+
+/// Map an audio choice onto a recording's tracks.
+fn audio_map(tracks: &[String], choice: AudioChoice) -> AudioMap {
+    let wanted: Vec<usize> = tracks
+        .iter()
+        .enumerate()
+        .filter(|(_, t)| choice.includes(t))
+        .map(|(i, _)| i + 1)
+        .collect();
+    match wanted.len() {
+        0 => AudioMap::None,
+        // Track 0 already holds exactly this mix.
+        n if n == tracks.len() => AudioMap::Track(0),
+        1 => AudioMap::Track(wanted[0]),
+        _ => AudioMap::Mix(wanted),
+    }
+}
 
 /// Serializes read-modify-write of `game.json` between background clip jobs
 /// and UI commands.
@@ -163,7 +216,9 @@ pub fn generate_hotkey_clips(ffmpeg: &Ffmpeg, root: &Path, id: &str, seconds: u3
     Ok(files)
 }
 
-/// Re-encode a user-chosen range into a shareable clip.
+/// Re-encode a user-chosen range into a shareable clip, optionally kept
+/// under `max_bytes` (e.g. Discord's upload limit).
+#[allow(clippy::too_many_arguments)]
 pub fn export_clip(
     ffmpeg: &Ffmpeg,
     root: &Path,
@@ -171,6 +226,7 @@ pub fn export_clip(
     start: f64,
     end: f64,
     audio: AudioChoice,
+    max_bytes: Option<u64>,
     label: &str,
 ) -> Result<Clip> {
     if !(end > start && start >= 0.0) {
@@ -187,7 +243,8 @@ pub fn export_clip(
     let label = if label.trim().is_empty() { "Clip" } else { label.trim() };
     let stamp = Utc::now().format("%H%M%S");
     let file = format!("edit-{stamp}-{}.mp4", slug(label));
-    ffmpeg.export(&video, start, end, audio, &dir.join(&file))?;
+    let tracks = audio_tracks(Some(ffmpeg), root, &record);
+    ffmpeg.export(&video, start, end, &audio_map(&tracks, audio), max_bytes, &dir.join(&file))?;
 
     let clip = Clip {
         file,
@@ -205,6 +262,42 @@ pub fn export_clip(
     Ok(clip)
 }
 
+/// Make a copy of a clip that fits in `max_bytes` (for Discord), in
+/// `clips/share/`. Reuses an earlier copy of the same size.
+pub fn share_clip(ffmpeg: &Ffmpeg, root: &Path, id: &str, file: &str, max_bytes: u64) -> Result<PathBuf> {
+    if file.contains(['/', '\\']) || file.contains("..") {
+        bail!("invalid clip file name");
+    }
+    let record = crate::session::load(root, id)?;
+    let clip = record.clips.iter().find(|c| c.file == file).context("clip not found")?;
+    let source = clips_dir(root, id).join(file);
+    if !source.is_file() {
+        bail!("clip file is missing");
+    }
+    let out_dir = clips_dir(root, id).join(SHARE_DIR);
+    std::fs::create_dir_all(&out_dir)?;
+    let output = out_dir.join(share_name(file, max_bytes));
+    if output.is_file() {
+        return Ok(output);
+    }
+    let seconds = clip.end - clip.start;
+    // Track 0 of a clip is everything mixed (cut clips) or the chosen audio (edited clips).
+    let tmp = output.with_extension("part.mp4");
+    let result = ffmpeg.export(&source, 0.0, seconds, &AudioMap::Track(0), Some(max_bytes), &tmp);
+    if let Err(e) = result {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    std::fs::rename(&tmp, &output)?;
+    Ok(output)
+}
+
+/// `03-double-kill.mp4` + 10 MB → `03-double-kill-10mb.mp4`.
+fn share_name(file: &str, max_bytes: u64) -> String {
+    let stem = file.strip_suffix(".mp4").unwrap_or(file);
+    format!("{stem}-{}mb.mp4", max_bytes / 1_000_000)
+}
+
 pub fn delete_clip(root: &Path, id: &str, file: &str) -> Result<()> {
     if file.contains(['/', '\\']) || file.contains("..") {
         bail!("invalid clip file name");
@@ -216,6 +309,16 @@ pub fn delete_clip(root: &Path, id: &str, file: &str) -> Result<()> {
     let path = clips_dir(root, id).join(file);
     if path.exists() {
         std::fs::remove_file(path)?;
+    }
+    // Shared copies of it, too.
+    let stem = file.strip_suffix(".mp4").unwrap_or(file);
+    if let Ok(entries) = std::fs::read_dir(clips_dir(root, id).join(SHARE_DIR)) {
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.strip_prefix(stem).is_some_and(|rest| rest.starts_with('-') && rest.ends_with("mb.mp4")) {
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
     }
     Ok(())
 }
@@ -230,5 +333,25 @@ mod tests {
         assert_eq!(slug("Fire dragon (stolen!)"), "fire-dragon-stolen");
         assert_eq!(slug("Killed by a turret +2"), "killed-by-a-turret-2");
         assert_eq!(slug("!!!"), "clip");
+    }
+
+    #[test]
+    fn maps_audio_choices_to_tracks() {
+        let all: Vec<String> = ["game", "mic", "discord"].map(String::from).to_vec();
+        let pick = |game, mic, discord| audio_map(&all, AudioChoice { game, mic, discord });
+        assert_eq!(pick(true, true, true), AudioMap::Track(0));
+        assert_eq!(pick(true, false, false), AudioMap::Track(1));
+        assert_eq!(pick(false, false, true), AudioMap::Track(3));
+        assert_eq!(pick(true, false, true), AudioMap::Mix(vec![1, 3]));
+        assert_eq!(pick(false, false, false), AudioMap::None);
+        // Recording without a mic track: game + Discord is everything.
+        let no_mic: Vec<String> = ["game", "discord"].map(String::from).to_vec();
+        assert_eq!(audio_map(&no_mic, AudioChoice { game: true, mic: true, discord: true }), AudioMap::Track(0));
+        assert_eq!(audio_map(&no_mic, AudioChoice { game: false, mic: false, discord: true }), AudioMap::Track(2));
+    }
+
+    #[test]
+    fn share_names() {
+        assert_eq!(share_name("03-double-kill.mp4", 10_000_000), "03-double-kill-10mb.mp4");
     }
 }

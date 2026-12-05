@@ -1,6 +1,7 @@
 mod clips;
 mod cloud;
 mod desktop;
+mod diagnostics;
 mod ffmpeg;
 mod highlights;
 mod items;
@@ -10,6 +11,7 @@ mod obs_recorder;
 mod recorder;
 mod session;
 mod settings;
+mod stats;
 mod storage;
 mod uploads;
 mod watcher;
@@ -103,6 +105,8 @@ struct GameDetail {
     video_path: Option<String>,
     /// Absolute folder holding this game's clip files.
     clips_dir: String,
+    /// Separate audio tracks of the recording (`game`, `mic`, `discord`).
+    audio_tracks: Vec<String>,
 }
 
 fn video_path(r: &GameRecord, root: &std::path::Path) -> Option<PathBuf> {
@@ -133,38 +137,68 @@ fn recordings_root(root: State<'_, RecordingsRoot>) -> String {
     root.path().display().to_string()
 }
 
-/// All saved games, newest first.
-#[tauri::command]
-fn list_games(root: State<'_, RecordingsRoot>) -> Vec<GameSummary> {
-    let Ok(entries) = std::fs::read_dir(root.path()) else {
+/// Every saved game record (unordered).
+fn all_records(root: &std::path::Path) -> Vec<GameRecord> {
+    let Ok(entries) = std::fs::read_dir(root) else {
         return Vec::new();
     };
-    let mut games: Vec<GameSummary> = entries
+    entries
         .flatten()
         .filter_map(|entry| {
             let id = entry.file_name().to_string_lossy().into_owned();
             if !valid_id(&id) {
                 return None; // e.g. `_test`
             }
-            let r = load_record(&root.path(), &id)
+            load_record(root, &id)
                 .inspect_err(|e| log::warn!("skipping {id}: {e}"))
-                .ok()?;
-            Some(GameSummary::new(r, &root.path()))
+                .ok()
         })
-        .collect();
-    games.sort_by(|a, b| b.started_at.cmp(&a.started_at));
-    games
+        .collect()
+}
+
+/// All saved games, newest first.
+#[tauri::command]
+async fn list_games(root: State<'_, RecordingsRoot>) -> Result<Vec<GameSummary>, String> {
+    let root = root.path();
+    blocking(move || {
+        let mut games: Vec<GameSummary> =
+            all_records(&root).into_iter().map(|r| GameSummary::new(r, &root)).collect();
+        games.sort_by(|a, b| b.started_at.cmp(&a.started_at));
+        Ok(games)
+    })
+    .await
+}
+
+/// Numbers of every saved game for the stats page, newest first.
+#[tauri::command]
+async fn game_stats(root: State<'_, RecordingsRoot>) -> Result<Vec<stats::GameStats>, String> {
+    let root = root.path();
+    blocking(move || {
+        let mut games: Vec<stats::GameStats> = all_records(&root).iter().map(stats::GameStats::new).collect();
+        games.sort_by(|a, b| b.started_at.cmp(&a.started_at));
+        Ok(games)
+    })
+    .await
 }
 
 #[tauri::command]
-fn get_game(root: State<'_, RecordingsRoot>, id: String) -> Result<GameDetail, String> {
-    let record = load_record(&root.path(), &id)?;
-    Ok(GameDetail {
-        highlights: highlights::highlights(&record),
-        video_path: video_path(&record, &root.path()).map(|p| p.display().to_string()),
-        clips_dir: clips::clips_dir(&root.path(), &record.id).display().to_string(),
-        record,
+async fn get_game(
+    root: State<'_, RecordingsRoot>,
+    ffmpeg: State<'_, FfmpegState>,
+    id: String,
+) -> Result<GameDetail, String> {
+    let (root, ffmpeg) = (root.path(), ffmpeg.0.clone());
+    blocking(move || {
+        let record = load_record(&root, &id).map_err(anyhow::Error::msg)?;
+        Ok(GameDetail {
+            highlights: highlights::highlights(&record),
+            video_path: video_path(&record, &root).map(|p| p.display().to_string()),
+            clips_dir: clips::clips_dir(&root, &record.id).display().to_string(),
+            audio_tracks: clips::audio_tracks(ffmpeg.as_deref(), &root, &record),
+            record,
+        })
     })
+    .await
 }
 
 /// Run blocking work off the async runtime, mapping errors to strings for the UI.
@@ -217,7 +251,8 @@ async fn export_clip(
     id: String,
     start: f64,
     end: f64,
-    audio: ffmpeg::AudioChoice,
+    audio: clips::AudioChoice,
+    max_mb: Option<u32>,
     label: String,
 ) -> Result<clips::Clip, String> {
     if !valid_id(&id) {
@@ -225,9 +260,70 @@ async fn export_clip(
     }
     let (ffmpeg, root_path) = (ffmpeg.get()?, root.path());
     let game = id.clone();
-    let clip = blocking(move || clips::export_clip(&ffmpeg, &root_path, &id, start, end, audio, &label)).await?;
+    let max_bytes = max_mb.map(|mb| mb as u64 * 1_000_000);
+    let clip =
+        blocking(move || clips::export_clip(&ffmpeg, &root_path, &id, start, end, audio, max_bytes, &label)).await?;
     auto_upload_clips(&app, &root, &game, std::iter::once(clip.file.as_str()));
     Ok(clip)
+}
+
+/// Put a file on the clipboard, ready to paste into Discord or Explorer.
+fn copy_file_to_clipboard(path: &std::path::Path) -> Result<(), String> {
+    use clipboard_win::Setter;
+    let path = path.display().to_string();
+    let _clipboard = clipboard_win::Clipboard::new_attempts(10).map_err(|e| format!("clipboard busy: {e}"))?;
+    clipboard_win::formats::FileList
+        .write_clipboard(&[path.as_str()][..])
+        .map_err(|e| format!("could not copy to the clipboard: {e}"))
+}
+
+/// Make a copy of a clip under `max_mb` (Discord's upload limit) and put it
+/// on the clipboard. Returns the file path.
+#[tauri::command]
+async fn share_clip(
+    root: State<'_, RecordingsRoot>,
+    ffmpeg: State<'_, FfmpegState>,
+    id: String,
+    file: String,
+    max_mb: u32,
+) -> Result<String, String> {
+    clip_file(&root.path(), &id, &file)?;
+    if !(1..=2000).contains(&max_mb) {
+        return Err("invalid size limit".into());
+    }
+    let (ffmpeg, root) = (ffmpeg.get()?, root.path());
+    let path = blocking(move || clips::share_clip(&ffmpeg, &root, &id, &file, max_mb as u64 * 1_000_000)).await?;
+    copy_file_to_clipboard(&path)?;
+    Ok(path.display().to_string())
+}
+
+/// Copy a clip file to the clipboard.
+#[tauri::command]
+fn copy_clip(root: State<'_, RecordingsRoot>, id: String, file: String) -> Result<(), String> {
+    copy_file_to_clipboard(&clip_file(&root.path(), &id, &file)?)
+}
+
+/// The last `lines` lines of Hazuki's log.
+#[tauri::command]
+async fn read_log(app: tauri::AppHandle, lines: usize) -> Result<Vec<String>, String> {
+    blocking(move || diagnostics::read_log(&app, lines.clamp(1, 5000))).await
+}
+
+#[tauri::command]
+fn open_log_folder(app: tauri::AppHandle) -> Result<(), String> {
+    let dir = diagnostics::log_dir(&app).map_err(|e| format!("{e:#}"))?;
+    tauri_plugin_opener::open_path(dir, None::<&str>).map_err(|e| e.to_string())
+}
+
+/// Write a problem report, show it in Explorer and open a prefilled GitHub issue.
+#[tauri::command]
+async fn report_problem(app: tauri::AppHandle, root: State<'_, RecordingsRoot>) -> Result<String, String> {
+    let settings = root.0.get();
+    let handle = app.clone();
+    let report = blocking(move || diagnostics::create_report(&handle, &settings)).await?;
+    let _ = tauri_plugin_opener::reveal_item_in_dir(&report.path);
+    tauri_plugin_opener::open_url(diagnostics::issue_url(&report.summary), None::<&str>).map_err(|e| e.to_string())?;
+    Ok(report.path)
 }
 
 #[tauri::command]
@@ -493,6 +589,8 @@ pub fn run() {
         .plugin(
             tauri_plugin_log::Builder::new()
                 .level(log::LevelFilter::Info)
+                .max_file_size(4_000_000)
+                .rotation_strategy(tauri_plugin_log::RotationStrategy::KeepSome(3))
                 .build(),
         )
         .plugin(tauri_plugin_opener::init())
@@ -599,7 +697,13 @@ pub fn run() {
             delete_cloud,
             set_cloud_secret,
             has_cloud_secret,
-            test_cloud
+            test_cloud,
+            game_stats,
+            share_clip,
+            copy_clip,
+            read_log,
+            open_log_folder,
+            report_problem
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

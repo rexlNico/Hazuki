@@ -15,11 +15,13 @@ pub struct VideoSettings {
     pub height: u32,
     pub fps: u32,
     pub bitrate_kbps: u32,
+    /// Start recording when the game clock starts instead of at the loading screen.
+    pub skip_loading_screen: bool,
 }
 
 impl Default for VideoSettings {
     fn default() -> Self {
-        Self { width: 1920, height: 1080, fps: 60, bitrate_kbps: 12_000 }
+        Self { width: 1920, height: 1080, fps: 60, bitrate_kbps: 12_000, skip_loading_screen: true }
     }
 }
 
@@ -28,6 +30,21 @@ impl Default for VideoSettings {
 pub struct AudioSettings {
     pub record_mic: bool,
     pub record_discord: bool,
+}
+
+impl AudioSettings {
+    /// Separate tracks a new recording gets, in file order after the combined
+    /// track (must match `ObsRecorder::start_output`).
+    pub fn tracks(&self) -> Vec<String> {
+        let mut tracks = vec!["game".to_string()];
+        if self.record_mic {
+            tracks.push("mic".into());
+        }
+        if self.record_discord {
+            tracks.push("discord".into());
+        }
+        tracks
+    }
 }
 
 impl Default for AudioSettings {
