@@ -365,6 +365,15 @@ export interface ReleaseInfo {
   date: string;
   changes: ReleaseChange[];
 }
+export interface ReleaseNotes {
+  version: string;
+  date: string;
+  /** Markdown. */
+  notes: string;
+}
+/** Published release notes, newest first (from GitHub). */
+export const releaseNotes = () => invoke<ReleaseNotes[]>("release_notes");
+
 /** Recent releases with their commits, newest first (from GitHub). */
 export const changelog = () => invoke<ReleaseInfo[]>("changelog");
 

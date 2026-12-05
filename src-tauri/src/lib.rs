@@ -163,6 +163,12 @@ async fn audio_input_devices() -> Result<Vec<audio_devices::AudioDevice>, String
 }
 
 /// Version of an update found by the background check, if any.
+/// Published release notes, newest first.
+#[tauri::command]
+async fn release_notes() -> Result<Vec<changelog::ReleaseNotes>, String> {
+    changelog::notes().await.map_err(|e| format!("{e:#}"))
+}
+
 /// Recent releases and the changes in each, newest first.
 #[tauri::command]
 async fn changelog() -> Result<Vec<changelog::Release>, String> {
@@ -979,6 +985,7 @@ pub fn run() {
             get_game,
             pending_update,
             changelog,
+            release_notes,
             audio_input_devices,
             audio_track,
             generate_clips,
