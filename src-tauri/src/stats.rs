@@ -100,6 +100,11 @@ impl GameStats {
     }
 }
 
+/// The role the recording player had (`TOP`, `JUNGLE`, `MIDDLE`, `BOTTOM`, `UTILITY`).
+pub fn position(r: &GameRecord) -> Option<String> {
+    matchup_live(r).or_else(|| matchup_eog(r)).map(|(p, _)| p)
+}
+
 /// Role and lane opponent from the in-game scoreboard.
 fn matchup_live(r: &GameRecord) -> Option<(String, Option<String>)> {
     let snapshot = r.live_snapshot.as_ref()?;

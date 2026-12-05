@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useState } from "react";
 import { DATES, RESULTS, type DateFilter, type ResultFilter } from "../viewOptions";
 import { ChampionIcon } from "./Icons";
-import { Cloud, CloudCheck, CloudOff, StickyNote } from "lucide-react";
+import { CloudCheck, StickyNote } from "lucide-react";
 import { useCloudEnabled } from "../uploads";
 import {
+  POSITIONS,
   formatDuration,
   formatTime,
   getViewDefaults,
@@ -68,6 +69,7 @@ export default function Library({ status, onOpen }: { status: Status | null; onO
 
   const [champion, setChampion] = useState("all");
   const [queue, setQueue] = useState("all");
+  const [role, setRole] = useState("all");
   const [result, setResult] = useState<ResultFilter>("all");
   const [date, setDate] = useState<DateFilter>("all");
 
@@ -76,6 +78,7 @@ export default function Library({ status, onOpen }: { status: Status | null; onO
     getViewDefaults().then(({ library: d }) => {
       if (!d) return;
       if (d.queue) setQueue(d.queue);
+      if (d.role && d.role in POSITIONS) setRole(d.role);
       if (d.result === "Win" || d.result === "Lose") setResult(d.result);
       if (d.date && d.date in DATE_RANGES) setDate(d.date as DateFilter);
       if (d.favoritesOnly) setFavoritesOnly(true);
@@ -123,6 +126,7 @@ export default function Library({ status, onOpen }: { status: Status | null; onO
       matches(g, search) &&
       (champion === "all" || g.champion === champion) &&
       (queue === "all" || String(g.queueId) === queue) &&
+      (role === "all" || g.position === role) &&
       (result === "all" || g.result === result) &&
       (date === "all" || Date.parse(g.startedAt) >= startOfDay(DATE_RANGES[date])),
   );
@@ -171,6 +175,14 @@ export default function Library({ status, onOpen }: { status: Status | null; onO
             {queues.map((q) => (
               <option key={q} value={q}>
                 {queueName(q)}
+              </option>
+            ))}
+          </select>
+          <select value={role} onChange={(e) => setRole(e.target.value)} aria-label="Role">
+            <option value="all">All roles</option>
+            {Object.entries(POSITIONS).map(([id, name]) => (
+              <option key={id} value={id}>
+                {name}
               </option>
             ))}
           </select>
@@ -227,6 +239,7 @@ export default function Library({ status, onOpen }: { status: Status | null; onO
                       )}
                     </strong>
                     <span className="muted">
+                      {g.position && <span className="role-tag">{POSITIONS[g.position] ?? g.position}</span>}
                       {queueName(g.queueId)} · {new Date(g.startedAt).toLocaleString()}
                     </span>
                   </span>
@@ -241,11 +254,7 @@ export default function Library({ status, onOpen }: { status: Status | null; onO
                       : `${g.highlightCount} highlight${g.highlightCount === 1 ? "" : "s"}`}
                   </span>
                   {cloudEnabled && <CloudStatus game={g} />}
-                  {!g.hasVideo && (
-                    <span className="pill" title={g.videoRemoved ? "Full recording deleted; clips and stats kept" : undefined}>
-                      {g.videoRemoved ? "clips only" : "no video"}
-                    </span>
-                  )}
+                  {!g.hasVideo && !g.videoRemoved && <span className="pill">no video</span>}
                 </button>
               </li>
             ))}
@@ -257,33 +266,13 @@ export default function Library({ status, onOpen }: { status: Status | null; onO
 }
 
 /** Cloud backup state of a game: everything / part / nothing uploaded. */
+/** Green cloud when the full recording is backed up; nothing otherwise. */
 function CloudStatus({ game: g }: { game: GameSummary }) {
-  const hasVideo = g.hasVideo || g.cloudVideo;
-  const total = (hasVideo ? 1 : 0) + g.clipCount;
-  const done = (g.cloudVideo ? 1 : 0) + g.cloudClips;
-  const parts = [
-    hasVideo ? `Recording: ${g.cloudVideo ? "in cloud" : "not uploaded"}` : null,
-    g.clipCount ? `Clips: ${g.cloudClips} of ${g.clipCount} in cloud` : null,
-  ].filter(Boolean);
-  const title = parts.join(" · ") || "Nothing to upload";
-
-  if (total > 0 && done === total) {
-    return (
-      <span className="cloud-status full" title={title}>
-        <CloudCheck size={16} />
-      </span>
-    );
-  }
-  if (done > 0) {
-    return (
-      <span className="cloud-status partial" title={title}>
-        <Cloud size={16} />
-      </span>
-    );
-  }
+  if (!g.cloudVideo) return <span className="cloud-status" />;
+  const clips = g.clipCount ? ` · ${g.cloudClips} of ${g.clipCount} clips too` : "";
   return (
-    <span className="cloud-status none" title={title}>
-      <CloudOff size={16} />
+    <span className="cloud-status full" title={`Full recording is in the cloud${clips}`}>
+      <CloudCheck size={16} />
     </span>
   );
 }
@@ -293,7 +282,8 @@ function matches(g: GameSummary, search: string): boolean {
   const words = search.toLowerCase().split(/\s+/).filter(Boolean);
   if (words.length === 0) return true;
   const players = [...(g.teams?.ally ?? []), ...(g.teams?.enemy ?? [])].join(" ");
-  const text = `${g.champion ?? ""} ${queueName(g.queueId)} ${g.notes} ${players}`.toLowerCase();
+  const role = g.position ? POSITIONS[g.position] ?? "" : "";
+  const text = `${g.champion ?? ""} ${role} ${queueName(g.queueId)} ${g.notes} ${players}`.toLowerCase();
   return words.every((w) => text.includes(w));
 }
 

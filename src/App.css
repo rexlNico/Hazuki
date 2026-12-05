@@ -1024,7 +1024,19 @@ select {
   text-decoration: underline;
 }
 
-/* Library: team compositions */
+/* Library: role and team compositions */
+
+.role-tag {
+  display: inline-block;
+  margin-right: 6px;
+  padding: 0 6px;
+  border-radius: 4px;
+  background: var(--surface-2);
+  color: var(--text);
+  font-size: 12px;
+  line-height: 18px;
+}
+
 
 .teams {
   display: flex;
@@ -2213,13 +2225,6 @@ button.cloud-btn:hover {
   color: var(--ok);
 }
 
-.cloud-status.partial {
-  color: var(--multikill);
-}
-
-.cloud-status.none {
-  color: var(--border);
-}
 
 .uploads-page {
   max-width: 980px;

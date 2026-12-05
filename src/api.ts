@@ -41,6 +41,8 @@ export interface GameSummary {
   markerCount: number;
   /** Both teams' champions, in lane order (top → support). */
   teams: { ally: string[]; enemy: string[] } | null;
+  /** TOP | JUNGLE | MIDDLE | BOTTOM | UTILITY */
+  position: string | null;
 }
 
 export type MomentKind = "kill" | "multikill" | "death" | "assist" | "objective";
@@ -392,7 +394,7 @@ export const onUpdateAvailable = (cb: (version: string) => void): Promise<Unlist
 
 /** Filters a tab opens with; missing values mean "all". */
 export interface ViewDefaults {
-  library?: { queue?: string; result?: string; date?: string; favoritesOnly?: boolean };
+  library?: { queue?: string; role?: string; result?: string; date?: string; favoritesOnly?: boolean };
   stats?: { period?: string; mode?: string; queue?: string; role?: string; group?: string; metric?: string };
 }
 

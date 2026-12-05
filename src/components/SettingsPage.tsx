@@ -702,6 +702,16 @@ function DefaultFilters({ value, onChange }: { value: ViewDefaults; onChange: (v
         <label htmlFor="lib-queue">Queue</label>
         {queueSelect(lib.queue, (v) => setLib("queue", v), "lib-queue")}
 
+        <label htmlFor="lib-role">Role</label>
+        <select id="lib-role" value={lib.role ?? "all"} onChange={(e) => setLib("role", e.target.value)}>
+          <option value="all">All roles</option>
+          {Object.entries(POSITIONS).map(([id, name]) => (
+            <option key={id} value={id}>
+              {name}
+            </option>
+          ))}
+        </select>
+
         <label htmlFor="lib-result">Result</label>
         <select id="lib-result" value={lib.result ?? "all"} onChange={(e) => setLib("result", e.target.value)}>
           {RESULTS.map((r) => (

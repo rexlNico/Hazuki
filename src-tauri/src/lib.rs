@@ -79,6 +79,8 @@ struct GameSummary {
     marker_count: usize,
     /// Both teams' champions in lane order.
     teams: Option<stats::Teams>,
+    /// The role played (`TOP`, `JUNGLE`, `MIDDLE`, `BOTTOM`, `UTILITY`).
+    position: Option<String>,
 }
 
 impl GameSummary {
@@ -106,6 +108,7 @@ impl GameSummary {
                 .join("\n"),
             marker_count: r.markers.len(),
             teams: stats::teams(&r),
+            position: stats::position(&r),
             id: r.id,
             started_at: r.started_at,
             ended_at: r.ended_at,
