@@ -1,3 +1,4 @@
+mod audio_devices;
 mod clips;
 mod cloud;
 mod desktop;
@@ -10,11 +11,13 @@ mod lcu;
 mod live;
 mod media_server;
 mod obs_recorder;
+mod rank;
 mod recorder;
 mod session;
 mod settings;
 mod stats;
 mod storage;
+mod update_check;
 mod uploads;
 mod watcher;
 
@@ -129,6 +132,18 @@ fn load_record(root: &std::path::Path, id: &str) -> Result<GameRecord, String> {
     serde_json::from_slice(&bytes).map_err(|e| e.to_string())
 }
 
+/// Microphones that can be recorded.
+#[tauri::command]
+async fn audio_input_devices() -> Result<Vec<audio_devices::AudioDevice>, String> {
+    blocking(audio_devices::input_devices).await
+}
+
+/// Version of an update found by the background check, if any.
+#[tauri::command]
+fn pending_update(pending: State<'_, update_check::PendingUpdate>) -> Option<String> {
+    pending.0.lock().unwrap().clone()
+}
+
 /// Base URL of the local video server (empty if it couldn't start).
 #[tauri::command]
 fn media_base(base: State<'_, media_server::MediaBase>) -> String {
@@ -205,6 +220,41 @@ async fn get_game(
             audio_tracks: clips::audio_tracks(ffmpeg.as_deref(), &root, &record),
             record,
         })
+    })
+    .await
+}
+
+/// Audio-only copy of one of a recording's tracks (0 = all sound combined),
+/// so the player can switch tracks. Made once and kept next to the video.
+#[tauri::command]
+async fn audio_track(
+    root: State<'_, RecordingsRoot>,
+    ffmpeg: State<'_, FfmpegState>,
+    id: String,
+    track: usize,
+) -> Result<String, String> {
+    use anyhow::Context as _;
+    static EXTRACTING: Mutex<()> = Mutex::new(());
+    let (root, ffmpeg) = (root.path(), ffmpeg.0.clone());
+    blocking(move || {
+        let record = load_record(&root, &id).map_err(anyhow::Error::msg)?;
+        let video = video_path(&record, &root).context("the recording is gone")?;
+        let ffmpeg = ffmpeg.context("ffmpeg is not available")?;
+        if track > clips::audio_tracks(Some(&*ffmpeg), &root, &record).len() {
+            anyhow::bail!("this recording has no audio track {track}");
+        }
+        let dir = record.dir(&root).join(storage::AUDIO_CACHE_DIR);
+        let out = dir.join(format!("track-{track}.m4a"));
+        let _guard = EXTRACTING.lock().unwrap_or_else(|e| e.into_inner());
+        let modified = |p: &std::path::Path| p.metadata().and_then(|m| m.modified()).ok();
+        // Rebuilt when the video is newer (e.g. rewritten to cut the loading screen).
+        if !(out.is_file() && modified(&out) >= modified(&video)) {
+            std::fs::create_dir_all(&dir)?;
+            let part = dir.join(format!("track-{track}.part.m4a"));
+            ffmpeg.extract_audio(&video, track, &part)?;
+            std::fs::rename(&part, &out)?;
+        }
+        Ok(out.display().to_string())
     })
     .await
 }
@@ -311,11 +361,6 @@ fn copy_clip(root: State<'_, RecordingsRoot>, id: String, file: String) -> Resul
     copy_file_to_clipboard(&clip_file(&root.path(), &id, &file)?)
 }
 
-/// The last `lines` lines of Hazuki's log.
-#[tauri::command]
-async fn read_log(app: tauri::AppHandle, lines: usize) -> Result<Vec<String>, String> {
-    blocking(move || diagnostics::read_log(&app, lines.clamp(1, 5000))).await
-}
 
 #[tauri::command]
 fn open_log_folder(app: tauri::AppHandle) -> Result<(), String> {
@@ -661,6 +706,7 @@ pub fn run() {
             }
             app.manage(uploads::Uploads::start(app.handle().clone(), store.clone(), queue_file));
 
+            update_check::spawn(app.handle().clone(), store.clone());
             let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
             app.manage(desktop::WatcherChannel(tx));
             let watcher = Watcher::new(app.handle().clone(), recorder, ffmpeg, store, rx)?;
@@ -692,6 +738,9 @@ pub fn run() {
             recordings_root,
             list_games,
             get_game,
+            pending_update,
+            audio_input_devices,
+            audio_track,
             generate_clips,
             export_clip,
             delete_clip,
@@ -718,7 +767,6 @@ pub fn run() {
             game_stats,
             share_clip,
             copy_clip,
-            read_log,
             open_log_folder,
             report_problem
         ])

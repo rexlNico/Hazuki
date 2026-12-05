@@ -71,6 +71,12 @@ pub struct GameRecord {
     /// Loading screen cut and the MP4 index moved to the front (`finalize`).
     #[serde(default)]
     pub video_finalized: bool,
+    /// Ranked standing when the game started / after it (if the client had
+    /// already updated it when stats arrived).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rank_before: Option<Vec<crate::rank::RankEntry>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rank_after: Option<Vec<crate::rank::RankEntry>>,
 }
 
 impl GameRecord {
@@ -105,6 +111,8 @@ impl GameRecord {
             audio_tracks: None,
             starts_in_game: false,
             video_finalized: false,
+            rank_before: None,
+            rank_after: None,
         }
     }
 

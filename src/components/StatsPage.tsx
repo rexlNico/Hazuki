@@ -1,33 +1,32 @@
 import { useEffect, useMemo, useState } from "react";
 import { ChampionIcon, ItemIcon } from "./Icons";
-import { ActivityBars, GameBars, PercentLine, type Bar, type LinePoint, type StackDay } from "./Charts";
+import { ActivityBars, GameBars, PercentLine, RankLine, type Bar, type LinePoint, type RankPoint, type StackDay } from "./Charts";
 import { useDDragon } from "../ddragon";
-import { formatTime, gameStats, modeName, onGameSaved, queueName, type GameStats } from "../api";
+import { GROUPS, METRIC_LABELS, PERIODS, type Group, type Metric, type Period } from "../viewOptions";
+import {
+  divisionAt,
+  formatTime,
+  gameStats,
+  getViewDefaults,
+  modeName,
+  onGameSaved,
+  POSITIONS,
+  queueName,
+  rankName,
+  rankQueueName,
+  rankScore,
+  type GameStats,
+  type RankEntry,
+} from "../api";
 
-type Period = "all" | "30d" | "7d" | "last20";
-type Group = "champion" | "mode" | "queue";
 type SortKey = "name" | "games" | "winRate" | "kda" | "csMin" | "damage" | "vision";
-type Metric = "kda" | "csMin" | "damage" | "vision" | "goldMin";
-
-const PERIODS: { value: Period; label: string }[] = [
-  { value: "all", label: "All time" },
-  { value: "30d", label: "30 days" },
-  { value: "7d", label: "7 days" },
-  { value: "last20", label: "Last 20" },
-];
-
-const GROUPS: { value: Group; label: string }[] = [
-  { value: "champion", label: "Champion" },
-  { value: "mode", label: "Game mode" },
-  { value: "queue", label: "Queue" },
-];
 
 const METRICS: { value: Metric; label: string; of: (g: GameStats) => number | null; format: (v: number) => string }[] = [
-  { value: "kda", label: "KDA", of: (g) => (g.kills == null ? null : ((g.kills ?? 0) + (g.assists ?? 0)) / Math.max(1, g.deaths ?? 0)), format: (v) => v.toFixed(1) },
-  { value: "csMin", label: "CS/min", of: (g) => perMin(g.cs, g), format: (v) => v.toFixed(1) },
-  { value: "damage", label: "Damage", of: (g) => g.damage, format: (v) => (v >= 1000 ? `${(v / 1000).toFixed(v >= 10000 ? 0 : 1)}k` : String(Math.round(v))) },
-  { value: "vision", label: "Vision", of: (g) => g.vision, format: (v) => v.toFixed(0) },
-  { value: "goldMin", label: "Gold/min", of: (g) => perMin(g.gold, g), format: (v) => v.toFixed(0) },
+  { value: "kda", label: METRIC_LABELS.kda, of: (g) => (g.kills == null ? null : ((g.kills ?? 0) + (g.assists ?? 0)) / Math.max(1, g.deaths ?? 0)), format: (v) => v.toFixed(1) },
+  { value: "csMin", label: METRIC_LABELS.csMin, of: (g) => perMin(g.cs, g), format: (v) => v.toFixed(1) },
+  { value: "damage", label: METRIC_LABELS.damage, of: (g) => g.damage, format: (v) => (v >= 1000 ? `${(v / 1000).toFixed(v >= 10000 ? 0 : 1)}k` : String(Math.round(v))) },
+  { value: "vision", label: METRIC_LABELS.vision, of: (g) => g.vision, format: (v) => v.toFixed(0) },
+  { value: "goldMin", label: METRIC_LABELS.goldMin, of: (g) => perMin(g.gold, g), format: (v) => v.toFixed(0) },
 ];
 
 /** Games shorter than this are remakes and don't count. */
@@ -123,6 +122,59 @@ const avg = (sum: number, n: number) => (n ? (sum / n).toFixed(1) : "—");
 const fixed = (v: number | null, digits = 1) => (v == null ? "—" : v.toFixed(digits));
 const outcome = (g: GameStats) => (g.result === "Win" ? "win" : g.result === "Lose" ? "loss" : "unknown");
 const shortDate = (d: Date) => d.toLocaleDateString(undefined, { day: "numeric", month: "short" });
+const roleName = (p: string) => POSITIONS[p] ?? "No role";
+const ROLE_ORDER = Object.keys(POSITIONS);
+
+/** Ranked standings over time for one queue, oldest first, without repeats. */
+function rankHistory(games: GameStats[], queueType: string): (RankPoint & { entry: RankEntry })[] {
+  const snaps: { entry: RankEntry; at: number; game: GameStats; after: boolean }[] = [];
+  for (const g of [...games].reverse()) {
+    const at = Date.parse(g.startedAt);
+    const before = g.rankBefore?.find((r) => r.queueType === queueType);
+    const after = g.rankAfter?.find((r) => r.queueType === queueType);
+    if (before) snaps.push({ entry: before, at, game: g, after: false });
+    if (after) snaps.push({ entry: after, at: at + (g.duration ?? 0) * 1000, game: g, after: true });
+  }
+  const points: (RankPoint & { entry: RankEntry })[] = [];
+  let prev: RankEntry | null = null;
+  for (const s of snaps) {
+    const e = s.entry;
+    const value = rankScore(e);
+    if (!Number.isFinite(value)) continue;
+    if (prev && prev.wins === e.wins && prev.losses === e.losses && prev.lp === e.lp && prev.tier === e.tier && prev.division === e.division)
+      continue;
+    const delta = prev ? value - rankScore(prev) : null;
+    const kind = !prev ? "unknown" : e.wins > prev.wins ? "win" : e.losses > prev.losses ? "loss" : "unknown";
+    const date = new Date(s.at);
+    points.push({
+      entry: e,
+      value,
+      label: shortDate(date),
+      kind,
+      tip: (
+        <>
+          <strong>{rankName(e)}</strong>
+          {delta != null && delta !== 0 && (
+            <span className={delta > 0 ? "win-text" : "loss-text"}>
+              {delta > 0 ? "+" : ""}
+              {delta} LP
+            </span>
+          )}
+          <span>
+            {e.wins}W {e.losses}L
+          </span>
+          <span className="muted">
+            {s.after ? `after ${s.game.champion ?? "a game"}` : "before a game"} ·{" "}
+            {date.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}
+          </span>
+        </>
+      ),
+    });
+    prev = e;
+  }
+  return points;
+}
+
 const dayKey = (d: Date) => `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`;
 
 export default function StatsPage({ onOpenGame }: { onOpenGame: (id: string) => void }) {
@@ -133,9 +185,25 @@ export default function StatsPage({ onOpenGame }: { onOpenGame: (id: string) => 
   const [mode, setMode] = useState("all");
   const [queue, setQueue] = useState("all");
   const [champion, setChampion] = useState("all");
+  const [role, setRole] = useState("all");
+  const [opponent, setOpponent] = useState("all");
+  const [rankQueue, setRankQueue] = useState<string | null>(null);
   const [group, setGroup] = useState<Group>("champion");
   const [sort, setSort] = useState<SortKey>("games");
   const [metric, setMetric] = useState<Metric>("kda");
+
+  // Start with the default filters from the settings.
+  useEffect(() => {
+    getViewDefaults().then(({ stats: d }) => {
+      if (!d) return;
+      if (d.period && PERIODS.some((p) => p.value === d.period)) setPeriod(d.period as Period);
+      if (d.mode) setMode(d.mode);
+      if (d.queue) setQueue(d.queue);
+      if (d.role) setRole(d.role);
+      if (d.group && GROUPS.some((g) => g.value === d.group)) setGroup(d.group as Group);
+      if (d.metric && METRICS.some((m) => m.value === d.metric)) setMetric(d.metric as Metric);
+    });
+  }, []);
 
   useEffect(() => {
     const load = () =>
@@ -153,11 +221,17 @@ export default function StatsPage({ onOpenGame }: { onOpenGame: (id: string) => 
     () => (all ?? []).filter((g) => g.duration == null || g.duration >= REMAKE_SECONDS),
     [all],
   );
-  const modes = useMemo(() => [...new Set(played.map((g) => g.gameMode ?? ""))].sort(), [played]);
-  const queues = useMemo(
-    () => [...new Set(played.filter((g) => mode === "all" || (g.gameMode ?? "") === mode).map((g) => g.queueId))],
-    [played, mode],
-  );
+  // A default filter stays selectable even before a matching game exists.
+  const modes = useMemo(() => {
+    const list = new Set(played.map((g) => g.gameMode ?? ""));
+    if (mode !== "all") list.add(mode);
+    return [...list].sort();
+  }, [played, mode]);
+  const queues = useMemo(() => {
+    const list = new Set(played.filter((g) => mode === "all" || (g.gameMode ?? "") === mode).map((g) => g.queueId));
+    if (queue !== "all" && !list.has(Number(queue))) list.add(Number(queue));
+    return [...list];
+  }, [played, mode, queue]);
   const champions = useMemo(
     () => [...new Set(played.map((g) => g.champion).filter((c): c is string => !!c))].sort(),
     [played],
@@ -172,10 +246,37 @@ export default function StatsPage({ onOpenGame }: { onOpenGame: (id: string) => 
         (mode === "all" || (g.gameMode ?? "") === mode) &&
         (queue === "all" || String(g.queueId) === queue) &&
         (champion === "all" || g.champion === champion) &&
+        (role === "all" || (g.position ?? "") === role) &&
+        (opponent === "all" || (g.opponent ?? "") === opponent) &&
         (days == null || now - Date.parse(g.startedAt) <= days * 86_400_000),
     );
     return period === "last20" ? list.slice(0, 20) : list;
-  }, [played, mode, queue, period, champion]);
+  }, [played, mode, queue, period, champion, role, opponent]);
+
+  const roles = useMemo(
+    () => ROLE_ORDER.filter((r) => r === role || played.some((g) => g.position === r)),
+    [played, role],
+  );
+
+  /** Ranked queues seen in the stored standings, most data first. */
+  const rankQueues = useMemo(() => {
+    const count = new Map<string, number>();
+    for (const g of played)
+      for (const r of [...(g.rankBefore ?? []), ...(g.rankAfter ?? [])]) count.set(r.queueType, (count.get(r.queueType) ?? 0) + 1);
+    return [...count.entries()]
+      .sort((a, b) => (b[0] === "RANKED_SOLO_5x5" ? 1 : 0) - (a[0] === "RANKED_SOLO_5x5" ? 1 : 0) || b[1] - a[1])
+      .map(([q]) => q);
+  }, [played]);
+  const activeRankQueue = rankQueue && rankQueues.includes(rankQueue) ? rankQueue : rankQueues[0] ?? null;
+
+  /** Rank history follows the time range only (not champion/queue filters). */
+  const rank = useMemo(() => {
+    if (!activeRankQueue) return [];
+    const now = Date.now();
+    const days = period === "30d" ? 30 : period === "7d" ? 7 : null;
+    const inRange = (all ?? []).filter((g) => days == null || now - Date.parse(g.startedAt) <= days * 86_400_000);
+    return rankHistory(period === "last20" ? inRange.slice(0, 20) : inRange, activeRankQueue);
+  }, [all, period, activeRankQueue]);
 
   const totals = useMemo(() => {
     const t = emptyTotals();
@@ -183,10 +284,34 @@ export default function StatsPage({ onOpenGame }: { onOpenGame: (id: string) => 
     return t;
   }, [games]);
 
-  const groupKey = (g: GameStats) =>
-    group === "champion" ? (g.champion ?? "Unknown") : group === "mode" ? (g.gameMode ?? "") : String(g.queueId);
-  const groupLabel = (key: string) =>
-    group === "mode" ? modeName(key) : group === "queue" ? queueName(key === "null" ? null : Number(key)) : key;
+  const groupKey = (g: GameStats) => {
+    switch (group) {
+      case "champion":
+        return g.champion ?? "Unknown";
+      case "opponent":
+        return g.opponent ?? "";
+      case "role":
+        return g.position ?? "";
+      case "mode":
+        return g.gameMode ?? "";
+      case "queue":
+        return String(g.queueId);
+    }
+  };
+  const groupLabel = (key: string) => {
+    switch (group) {
+      case "opponent":
+        return key ? `vs ${key}` : "No lane opponent";
+      case "role":
+        return roleName(key);
+      case "mode":
+        return modeName(key);
+      case "queue":
+        return queueName(key === "null" ? null : Number(key));
+      default:
+        return key;
+    }
+  };
 
   const rows = useMemo(() => {
     const map = new Map<string, Totals>();
@@ -321,7 +446,8 @@ export default function StatsPage({ onOpenGame }: { onOpenGame: (id: string) => 
   }, [games, dd]);
 
   const form = games.slice(0, FORM_GAMES).reverse();
-  const filtered = mode !== "all" || queue !== "all" || champion !== "all" || period !== "all";
+  const filtered =
+    mode !== "all" || queue !== "all" || champion !== "all" || period !== "all" || role !== "all" || opponent !== "all";
 
   if (error) return <main className="app"><p className="error">{error}</p></main>;
   if (!all) return <main className="app"><p className="muted">Loading…</p></main>;
@@ -341,13 +467,21 @@ export default function StatsPage({ onOpenGame }: { onOpenGame: (id: string) => 
     </th>
   );
 
-  const selectRow = (key: string) => {
-    if (group === "champion") setChampion(champion === key ? "all" : key);
-    else if (group === "mode") setMode(mode === key ? "all" : key);
-    else setQueue(queue === key ? "all" : key);
+  const filterOf: Record<Group, [string, (v: string) => void]> = {
+    champion: [champion, setChampion],
+    opponent: [opponent, setOpponent],
+    role: [role, setRole],
+    mode: [mode, setMode],
+    queue: [queue, setQueue],
   };
-  const rowSelected = (key: string) =>
-    group === "champion" ? champion === key : group === "mode" ? mode === key : queue === key;
+  const selectRow = (key: string) => {
+    const [value, set] = filterOf[group];
+    set(value === key ? "all" : key);
+  };
+  const rowSelected = (key: string) => filterOf[group][0] === key;
+
+  const latestRank = rank.length ? rank[rank.length - 1] : null;
+  const rankChange = rank.length > 1 ? rank[rank.length - 1].value - rank[0].value : null;
 
   const wr = winRate(totals);
 
@@ -392,6 +526,21 @@ export default function StatsPage({ onOpenGame }: { onOpenGame: (id: string) => 
             </option>
           ))}
         </select>
+        {roles.length > 0 && (
+          <select value={role} onChange={(e) => setRole(e.target.value)} aria-label="Role">
+            <option value="all">All roles</option>
+            {roles.map((r) => (
+              <option key={r} value={r}>
+                {roleName(r)}
+              </option>
+            ))}
+          </select>
+        )}
+        {opponent !== "all" && (
+          <button className="btn ghost small filter-chip" title="Remove this filter" onClick={() => setOpponent("all")}>
+            <ChampionIcon name={opponent || null} size={18} /> {opponent ? `vs ${opponent}` : "No lane opponent"} ×
+          </button>
+        )}
         {filtered && (
           <button
             className="btn ghost small"
@@ -400,6 +549,8 @@ export default function StatsPage({ onOpenGame }: { onOpenGame: (id: string) => 
               setQueue("all");
               setChampion("all");
               setPeriod("all");
+              setRole("all");
+              setOpponent("all");
             }}
           >
             Clear filters
@@ -448,6 +599,44 @@ export default function StatsPage({ onOpenGame }: { onOpenGame: (id: string) => 
               )}
             </div>
           </section>
+
+          {rankQueues.length > 0 && activeRankQueue && (
+            <section className="card rank-card">
+              <div className="chart-head">
+                <h2>Rank</h2>
+                {rankQueues.length > 1 && (
+                  <div className="segmented small" role="group" aria-label="Ranked queue">
+                    {rankQueues.map((q) => (
+                      <button key={q} className={q === activeRankQueue ? "active" : ""} onClick={() => setRankQueue(q)}>
+                        {rankQueueName(q)}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+              {rank.length > 0 ? (
+                <div className="rank-body">
+                  <div className="rank-summary">
+                    <span className="tile-label">{rankQueueName(activeRankQueue)}</span>
+                    <span className="rank-now">{latestRank && rankName(latestRank.entry)}</span>
+                    {rankChange != null && (
+                      <span className={`num ${rankChange > 0 ? "win-text" : rankChange < 0 ? "loss-text" : "muted"}`}>
+                        {rankChange > 0 ? "+" : ""}
+                        {rankChange} LP <span className="muted">in this period</span>
+                      </span>
+                    )}
+                  </div>
+                  {rank.length > 1 ? (
+                    <RankLine points={rank} axisLabel={divisionAt} />
+                  ) : (
+                    <p className="muted small chart-empty">The chart fills in as you play more ranked games.</p>
+                  )}
+                </div>
+              ) : (
+                <p className="muted small chart-empty">No ranked games in this time range.</p>
+              )}
+            </section>
+          )}
 
           <section className="tiles">
             <Tile
@@ -531,7 +720,7 @@ export default function StatsPage({ onOpenGame }: { onOpenGame: (id: string) => 
                               title={rowSelected(key) ? "Remove this filter" : `Only ${label}`}
                               onClick={() => selectRow(key)}
                             >
-                              {group === "champion" && <ChampionIcon name={key} size={26} />}
+                              {(group === "champion" || (group === "opponent" && key)) && <ChampionIcon name={key} size={26} />}
                               <span>{label}</span>
                             </button>
                           </td>

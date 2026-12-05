@@ -1,17 +1,29 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
+import { Check } from "lucide-react";
 import { UpdateSettings } from "./Updates";
 import CloudSettings from "./CloudSettings";
 import Troubleshooting from "./Troubleshooting";
+import { DATES, GROUPS, METRIC_LABELS, PERIODS, RESULTS } from "../viewOptions";
 import {
+  audioInputDevices,
   formatBytes,
+  MODES as GAME_MODES,
+  POSITIONS,
+  QUEUES,
   getSettings,
   onStorageChanged,
   saveSettings,
   storageUsage,
+  TRACK_DEFAULTS,
+  type AudioDevice,
   type Settings,
+  type ViewDefaults,
   type StorageUsage,
 } from "../api";
+
+/** Wait this long after the last change before saving (typing, sliders). */
+const AUTOSAVE_MS = 700;
 
 const RESOLUTIONS: [number, number][] = [
   [1280, 720],
@@ -37,6 +49,11 @@ export default function SettingsPage({ recording }: { recording: boolean }) {
   const [draft, setDraft] = useState<Settings | null>(null);
   const [usage, setUsage] = useState<StorageUsage | null>(null);
   const [state, setState] = useState<{ busy: boolean; message?: string; error?: boolean }>({ busy: false });
+  /** Settings as they were when the page opened, for "applies from the next game" notes. */
+  const [initial, setInitial] = useState<Settings | null>(null);
+  const latest = useRef<Settings | null>(null);
+  const lastSent = useRef<string | null>(null);
+  latest.current = draft;
 
   const refreshUsage = () => storageUsage().then(setUsage).catch(() => {});
 
@@ -44,6 +61,7 @@ export default function SettingsPage({ recording }: { recording: boolean }) {
     getSettings().then((s) => {
       setSaved(s);
       setDraft(s);
+      setInitial(s);
     });
     refreshUsage();
     const unlisten = onStorageChanged(refreshUsage);
@@ -52,10 +70,47 @@ export default function SettingsPage({ recording }: { recording: boolean }) {
     };
   }, []);
 
-  if (!draft || !saved) return <main className="app" />;
+  const save = async (next: Settings) => {
+    const sent = JSON.stringify(next);
+    lastSent.current = sent;
+    setState({ busy: true });
+    try {
+      const s = await saveSettings(next);
+      setSaved(s);
+      // Take the stored version only if nothing changed while saving.
+      if (latest.current && JSON.stringify(latest.current) === sent) setDraft(s);
+      setState({ busy: false, message: "Saved" });
+      refreshUsage();
+    } catch (e) {
+      setState({ busy: false, message: String(e), error: true });
+    }
+  };
 
-  const dirty = JSON.stringify(draft) !== JSON.stringify(saved);
-  const videoChanged = JSON.stringify(draft.video) !== JSON.stringify(saved.video);
+  // Save automatically a moment after the last change.
+  const draftJson = draft ? JSON.stringify(draft) : null;
+  const savedJson = saved ? JSON.stringify(saved) : null;
+  useEffect(() => {
+    if (!draft || draftJson === savedJson || draftJson === lastSent.current) return;
+    const timer = window.setTimeout(() => save(draft), AUTOSAVE_MS);
+    return () => window.clearTimeout(timer);
+  }, [draftJson, savedJson]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Leaving the page before the timer fired: save right away.
+  const savedRef = useRef<string | null>(null);
+  savedRef.current = savedJson;
+  useEffect(
+    () => () => {
+      const d = latest.current;
+      if (d && JSON.stringify(d) !== savedRef.current && JSON.stringify(d) !== lastSent.current) {
+        saveSettings(d).catch(() => {});
+      }
+    },
+    [],
+  );
+
+  if (!draft || !saved || !initial) return <main className="app" />;
+
+  const videoChanged = JSON.stringify(draft.video) !== JSON.stringify(initial.video);
 
   // Functional update so quick successive edits don't overwrite each other.
   const update = (fn: (s: Settings) => Settings) => setDraft((d) => (d ? fn(d) : d));
@@ -63,19 +118,6 @@ export default function SettingsPage({ recording }: { recording: boolean }) {
   const pickFolder = async () => {
     const dir = await open({ directory: true, defaultPath: draft.recordingsDir, title: "Recordings folder" });
     if (typeof dir === "string") update((s) => ({ ...s, recordingsDir: dir }));
-  };
-
-  const save = async () => {
-    setState({ busy: true });
-    try {
-      const s = await saveSettings(draft);
-      setSaved(s);
-      setDraft(s);
-      setState({ busy: false, message: "Settings saved" });
-      refreshUsage();
-    } catch (e) {
-      setState({ busy: false, message: String(e), error: true });
-    }
   };
 
   const resKey = `${draft.video.width}x${draft.video.height}`;
@@ -86,15 +128,24 @@ export default function SettingsPage({ recording }: { recording: boolean }) {
       <div className="settings-head">
         <h1>Settings</h1>
         <div className="player-controls">
-          {state.message && !state.busy && (
-            <span className={state.error ? "error small" : "muted small"}>{state.message}</span>
+          <span className={`save-state small ${state.error ? "error" : "muted"}`} role="status">
+            {state.busy ? (
+              "Saving…"
+            ) : state.error ? (
+              <>Not saved: {state.message}</>
+            ) : state.message ? (
+              <>
+                <Check size={13} /> {state.message}
+              </>
+            ) : (
+              "Changes save automatically"
+            )}
+          </span>
+          {state.error && (
+            <button className="btn ghost small" onClick={() => setDraft(saved)}>
+              Undo changes
+            </button>
           )}
-          <button className="btn ghost" onClick={() => setDraft(saved)} disabled={!dirty || state.busy}>
-            Discard
-          </button>
-          <button className="btn" onClick={save} disabled={!dirty || state.busy}>
-            {state.busy ? "Saving…" : "Save"}
-          </button>
         </div>
       </div>
 
@@ -173,8 +224,9 @@ export default function SettingsPage({ recording }: { recording: boolean }) {
               checked={draft.audio.recordMic}
               onChange={(e) => update((s) => ({ ...s, audio: { ...s.audio, recordMic: e.target.checked } }))}
             />
-            Microphone (default device)
+            Microphone
           </label>
+          {draft.audio.recordMic && <MicPicker value={draft.audio.micDevice ?? "default"} onChange={(micDevice) => update((s) => ({ ...s, audio: { ...s.audio, micDevice } }))} />}
           <label>
             <input
               type="checkbox"
@@ -183,6 +235,27 @@ export default function SettingsPage({ recording }: { recording: boolean }) {
             />
             Discord
           </label>
+        </div>
+        <h3 className="subhead">Track names</h3>
+        <p className="muted small">Shown in the player's audio menu and the clip editor. Leave empty for the default.</p>
+        <div className="track-names">
+          {(["all", "game", "mic", "discord"] as const).map((key) => (
+            <label key={key}>
+              <span className="muted small">{TRACK_DEFAULTS[key]}</span>
+              <input
+                className="input"
+                maxLength={40}
+                placeholder={TRACK_DEFAULTS[key]}
+                value={draft.audio.trackNames?.[key] ?? ""}
+                onChange={(e) =>
+                  update((s) => ({
+                    ...s,
+                    audio: { ...s.audio, trackNames: { ...(s.audio.trackNames ?? {}), [key]: e.target.value } },
+                  }))
+                }
+              />
+            </label>
+          ))}
         </div>
       </section>
 
@@ -249,6 +322,8 @@ export default function SettingsPage({ recording }: { recording: boolean }) {
         </div>
       </section>
 
+      <DefaultFilters value={draft.viewDefaults ?? {}} onChange={(viewDefaults) => update((s) => ({ ...s, viewDefaults }))} />
+
       <section className="card">
         <h2>App</h2>
         <div className="checks">
@@ -267,6 +342,14 @@ export default function SettingsPage({ recording }: { recording: boolean }) {
               onChange={(e) => update((s) => ({ ...s, notifications: e.target.checked }))}
             />
             Show notifications (recording started, game saved, clip saved)
+          </label>
+          <label>
+            <input
+              type="checkbox"
+              checked={draft.autoUpdateCheck}
+              onChange={(e) => update((s) => ({ ...s, autoUpdateCheck: e.target.checked }))}
+            />
+            Check for updates automatically (at start and every 6 hours)
           </label>
         </div>
         <p className="muted small">
@@ -309,7 +392,7 @@ export default function SettingsPage({ recording }: { recording: boolean }) {
           </div>
         </div>
 
-        {draft.recordingsDir !== saved.recordingsDir && (
+        {draft.recordingsDir !== initial.recordingsDir && (
           <p className="muted small">
             New games will be saved in the new folder. Existing games stay where they are and won't show in the
             library until you move them there.
@@ -413,5 +496,162 @@ function HotkeyInput(props: { value: string; disabled?: boolean; onChange: (v: s
       </button>
       {hint && <span className="muted small">{hint}</span>}
     </div>
+  );
+}
+
+/** Choose which microphone gets recorded. */
+function MicPicker({ value, onChange }: { value: string; onChange: (id: string) => void }) {
+  const [devices, setDevices] = useState<AudioDevice[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const load = () => {
+    setError(null);
+    audioInputDevices()
+      .then(setDevices)
+      .catch((e) => setError(String(e)));
+  };
+  useEffect(load, []);
+
+  const current = devices?.find((d) => d.isDefault);
+  const missing = devices != null && value !== "default" && !devices.some((d) => d.id === value);
+  return (
+    <div className="mic-picker">
+      <select value={value} onChange={(e) => onChange(e.target.value)} aria-label="Microphone device">
+        <option value="default">Windows default{current ? ` (${current.name})` : ""}</option>
+        {missing && <option value={value}>Saved microphone (not connected)</option>}
+        {devices?.map((d) => (
+          <option key={d.id} value={d.id}>
+            {d.name}
+          </option>
+        ))}
+      </select>
+      <button className="btn ghost small" onClick={load} title="Look for microphones again">
+        Refresh
+      </button>
+      {missing && <span className="muted small">Not connected right now, so the default device is recorded instead.</span>}
+      {error && <span className="error small">Couldn't list microphones: {error}</span>}
+    </div>
+  );
+}
+
+/** Queues by name, without repeats (several co-op queues share one name). */
+const QUEUE_OPTIONS = Object.entries(QUEUES).filter(
+  ([id, name], i, all) => all.findIndex(([, n]) => n === name) === i && id !== "",
+);
+
+/** Filters the Library and Stats tabs open with. */
+function DefaultFilters({ value, onChange }: { value: ViewDefaults; onChange: (v: ViewDefaults) => void }) {
+  const lib = value.library ?? {};
+  const stats = value.stats ?? {};
+  // "all" (or unchecked) removes the default.
+  const setLib = (key: keyof NonNullable<ViewDefaults["library"]>, v: string | boolean) => {
+    const next = { ...lib, [key]: v };
+    if (v === "all" || v === false) delete next[key];
+    onChange({ ...value, library: next });
+  };
+  const setStats = (key: keyof NonNullable<ViewDefaults["stats"]>, v: string) => {
+    const next = { ...stats, [key]: v };
+    if (v === "all" || (key === "group" && v === "champion") || (key === "metric" && v === "kda")) delete next[key];
+    onChange({ ...value, stats: next });
+  };
+
+  const queueSelect = (current: string | undefined, set: (v: string) => void, id: string) => (
+    <select id={id} value={current ?? "all"} onChange={(e) => set(e.target.value)}>
+      <option value="all">All queues</option>
+      {QUEUE_OPTIONS.map(([qid, name]) => (
+        <option key={qid} value={qid}>
+          {name}
+        </option>
+      ))}
+    </select>
+  );
+
+  return (
+    <section className="card">
+      <h2>Default filters</h2>
+      <p className="muted small">What the Library and Stats tabs show when you open them. You can still change the filters there.</p>
+
+      <h3 className="subhead">Library</h3>
+      <div className="form">
+        <label htmlFor="lib-queue">Queue</label>
+        {queueSelect(lib.queue, (v) => setLib("queue", v), "lib-queue")}
+
+        <label htmlFor="lib-result">Result</label>
+        <select id="lib-result" value={lib.result ?? "all"} onChange={(e) => setLib("result", e.target.value)}>
+          {RESULTS.map((r) => (
+            <option key={r.value} value={r.value}>
+              {r.label}
+            </option>
+          ))}
+        </select>
+
+        <label htmlFor="lib-date">Time</label>
+        <select id="lib-date" value={lib.date ?? "all"} onChange={(e) => setLib("date", e.target.value)}>
+          {DATES.map((d) => (
+            <option key={d.value} value={d.value}>
+              {d.label}
+            </option>
+          ))}
+        </select>
+
+        <span />
+        <label className="check-inline">
+          <input type="checkbox" checked={!!lib.favoritesOnly} onChange={(e) => setLib("favoritesOnly", e.target.checked)} />
+          Only favourites
+        </label>
+      </div>
+
+      <h3 className="subhead">Stats</h3>
+      <div className="form">
+        <label htmlFor="stats-period">Time range</label>
+        <select id="stats-period" value={stats.period ?? "all"} onChange={(e) => setStats("period", e.target.value)}>
+          {PERIODS.map((p) => (
+            <option key={p.value} value={p.value}>
+              {p.label}
+            </option>
+          ))}
+        </select>
+
+        <label htmlFor="stats-mode">Game mode</label>
+        <select id="stats-mode" value={stats.mode ?? "all"} onChange={(e) => setStats("mode", e.target.value)}>
+          <option value="all">All modes</option>
+          {Object.entries(GAME_MODES).map(([id, name]) => (
+            <option key={id} value={id}>
+              {name}
+            </option>
+          ))}
+        </select>
+
+        <label htmlFor="stats-queue">Queue</label>
+        {queueSelect(stats.queue, (v) => setStats("queue", v), "stats-queue")}
+
+        <label htmlFor="stats-role">Role</label>
+        <select id="stats-role" value={stats.role ?? "all"} onChange={(e) => setStats("role", e.target.value)}>
+          <option value="all">All roles</option>
+          {Object.entries(POSITIONS).map(([id, name]) => (
+            <option key={id} value={id}>
+              {name}
+            </option>
+          ))}
+        </select>
+
+        <label htmlFor="stats-group">Breakdown by</label>
+        <select id="stats-group" value={stats.group ?? "champion"} onChange={(e) => setStats("group", e.target.value)}>
+          {GROUPS.map((g) => (
+            <option key={g.value} value={g.value}>
+              {g.label}
+            </option>
+          ))}
+        </select>
+
+        <label htmlFor="stats-metric">Per-game chart</label>
+        <select id="stats-metric" value={stats.metric ?? "kda"} onChange={(e) => setStats("metric", e.target.value)}>
+          {Object.entries(METRIC_LABELS).map(([id, name]) => (
+            <option key={id} value={id}>
+              {name}
+            </option>
+          ))}
+        </select>
+      </div>
+    </section>
   );
 }

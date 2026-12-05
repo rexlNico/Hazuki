@@ -133,6 +133,95 @@ export function PercentLine({ points, height = 180 }: { points: LinePoint[]; hei
 
 /* ------------------------------------------------------------------ */
 
+export interface RankPoint {
+  /** `rankScore` of the standing. */
+  value: number;
+  label: string;
+  /** `win` / `loss` (LP went up / down) or `unknown`. */
+  kind: string;
+  tip: ReactNode;
+}
+
+/**
+ * LP over time on a rank axis. Grid lines mark divisions, labelled with
+ * `axisLabel`; dots show whether that step was a win or a loss.
+ */
+export function RankLine({
+  points,
+  axisLabel,
+  height = 200,
+}: {
+  points: RankPoint[];
+  axisLabel: (score: number) => string;
+  height?: number;
+}) {
+  const [ref, width] = useWidth<HTMLDivElement>();
+  const [hover, setHover] = useState<number | null>(null);
+  const pad = { ...PAD, left: 78 };
+  const w = width - pad.left - pad.right;
+  const h = height - pad.top - pad.bottom;
+  const values = points.map((p) => p.value);
+  const lo = Math.floor((Math.min(...values) - 25) / 100) * 100;
+  const hi = Math.max(lo + 100, Math.ceil((Math.max(...values) + 25) / 100) * 100);
+  // Divisions when the range is small, whole tiers when it's large.
+  const step = hi - lo > 800 ? 400 : 100;
+  const ticks: number[] = [];
+  for (let t = Math.ceil(lo / step) * step; t <= hi; t += step) ticks.push(t);
+  const x = (i: number) => pad.left + (points.length < 2 ? w / 2 : (i / (points.length - 1)) * w);
+  const y = (v: number) => pad.top + h - ((v - lo) / (hi - lo)) * h;
+  const d = points.map((p, i) => `${i ? "L" : "M"}${x(i)},${y(p.value)}`).join("");
+
+  const onMove = (e: React.PointerEvent) => {
+    const r = (e.currentTarget as SVGElement).getBoundingClientRect();
+    const rel = (e.clientX - r.left - pad.left) / Math.max(1, w);
+    setHover(Math.round(Math.min(1, Math.max(0, rel)) * (points.length - 1)));
+  };
+
+  return (
+    <div className="chart" ref={ref}>
+      {width > 0 && (
+        <svg width={width} height={height} onPointerMove={onMove} onPointerLeave={() => setHover(null)}>
+          {ticks.map((t) => (
+            <g key={t}>
+              <line className={t % 400 === 0 ? "ref-line" : "grid-line"} x1={pad.left} x2={pad.left + w} y1={y(t)} y2={y(t)} />
+              <text className="axis-label" x={pad.left - 8} y={y(t)} dy="0.32em" textAnchor="end">
+                {axisLabel(t)}
+              </text>
+            </g>
+          ))}
+          {points.length > 0 && (
+            <>
+              <text className="axis-label" x={x(0)} y={height - 6} textAnchor="start">
+                {points[0].label}
+              </text>
+              {points.length > 1 && (
+                <text className="axis-label" x={x(points.length - 1)} y={height - 6} textAnchor="end">
+                  {points[points.length - 1].label}
+                </text>
+              )}
+            </>
+          )}
+          <path d={d} className="series-line" />
+          {points.length <= 60 &&
+            points.map((p, i) => <circle key={i} className={`rank-dot ${p.kind}`} cx={x(i)} cy={y(p.value)} r={3} />)}
+          {hover != null && points[hover] && (
+            <>
+              <line className="crosshair" x1={x(hover)} x2={x(hover)} y1={pad.top} y2={pad.top + h} />
+              <circle className={`rank-dot ${points[hover].kind} hover`} cx={x(hover)} cy={y(points[hover].value)} r={5} />
+            </>
+          )}
+        </svg>
+      )}
+      <Tooltip
+        width={width}
+        tip={hover != null && points[hover] ? { x: x(hover), y: y(points[hover].value) - 12, content: points[hover].tip } : null}
+      />
+    </div>
+  );
+}
+
+/* ------------------------------------------------------------------ */
+
 export interface Bar {
   key: string;
   value: number;

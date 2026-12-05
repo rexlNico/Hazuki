@@ -352,6 +352,320 @@ select {
   place-items: center;
 }
 
+/* ---- Custom video player ---- */
+.player {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  background: #000;
+  border-radius: 10px;
+  overflow: hidden;
+  user-select: none;
+}
+.player.fullscreen {
+  aspect-ratio: auto;
+  border-radius: 0;
+}
+.player.idle {
+  cursor: none;
+}
+.player-video {
+  width: 100%;
+  height: 100%;
+  display: block;
+  object-fit: contain;
+  cursor: pointer;
+}
+.player.idle .player-video {
+  cursor: none;
+}
+.player-overlay {
+  position: absolute;
+  top: 12px;
+  left: 12px;
+  right: 12px;
+  display: flex;
+  pointer-events: none;
+}
+.player-overlay > * {
+  pointer-events: auto;
+}
+.player-center {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  pointer-events: none;
+  color: #fff;
+}
+.player-center.flash > svg {
+  box-sizing: content-box;
+  padding: 18px;
+  border-radius: 50%;
+  background: rgb(0 0 0 / 0.55);
+  animation: player-flash 0.5s ease-out forwards;
+}
+@keyframes player-flash {
+  from { opacity: 1; transform: scale(0.85); }
+  to { opacity: 0; transform: scale(1.25); }
+}
+.player-controls-bar {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  padding: 28px 12px 8px;
+  background: linear-gradient(to top, rgb(0 0 0 / 0.8), rgb(0 0 0 / 0.45) 60%, transparent);
+  transition: opacity 0.2s ease;
+}
+.player.idle .player-controls-bar {
+  opacity: 0;
+  pointer-events: none;
+}
+.player-progress {
+  position: relative;
+  height: 16px;
+  display: flex;
+  align-items: center;
+  cursor: pointer;
+  touch-action: none;
+}
+.player-rail {
+  position: relative;
+  width: 100%;
+  height: 4px;
+  border-radius: 2px;
+  background: rgb(255 255 255 / 0.2);
+  overflow: hidden;
+  transition: height 0.12s ease;
+}
+.player-progress:hover .player-rail,
+.player-progress.scrubbing .player-rail {
+  height: 7px;
+}
+.player-buffered,
+.player-played,
+.player-mark {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+}
+.player-buffered {
+  background: rgb(255 255 255 / 0.25);
+}
+.player-mark {
+  background: rgb(250 204 21 / 0.45);
+}
+.player-mark.best {
+  background: var(--multikill);
+}
+.player-played {
+  background: var(--accent);
+  opacity: 0.9;
+}
+.player-thumb {
+  position: absolute;
+  top: 50%;
+  width: 13px;
+  height: 13px;
+  margin: -6.5px 0 0 -6.5px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 0 0 3px rgb(200 162 255 / 0.35);
+  transform: scale(0);
+  transition: transform 0.12s ease;
+  pointer-events: none;
+}
+.player-progress:hover .player-thumb,
+.player-progress.scrubbing .player-thumb {
+  transform: scale(1);
+}
+.player-hover-time {
+  position: absolute;
+  bottom: 18px;
+  transform: translateX(-50%);
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: rgb(0 0 0 / 0.85);
+  color: #fff;
+  font-size: 12px;
+  pointer-events: none;
+  white-space: nowrap;
+}
+.player-buttons {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  margin-top: 4px;
+  color: #fff;
+}
+.player-btn {
+  display: inline-grid;
+  place-items: center;
+  min-width: 32px;
+  height: 32px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+.player-btn:hover {
+  background: rgb(255 255 255 / 0.12);
+}
+.player-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.player-btn.text {
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  min-width: 44px;
+}
+.player-btn.on {
+  color: var(--accent);
+}
+.player-volume {
+  display: flex;
+  align-items: center;
+}
+.player-volume input[type="range"] {
+  width: 0;
+  opacity: 0;
+  transition: width 0.15s ease, opacity 0.15s ease;
+  appearance: none;
+  height: 4px;
+  border-radius: 2px;
+  background: linear-gradient(to right, #fff var(--fill), rgb(255 255 255 / 0.25) var(--fill));
+  cursor: pointer;
+}
+.player-volume:hover input[type="range"],
+.player-volume input[type="range"]:focus-visible {
+  width: 72px;
+  opacity: 1;
+  margin: 0 6px 0 2px;
+}
+.player-volume input[type="range"]::-webkit-slider-thumb {
+  appearance: none;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: #fff;
+}
+.player-time {
+  margin-left: 8px;
+  font-size: 13px;
+  white-space: nowrap;
+}
+.player-time .dim {
+  color: rgb(255 255 255 / 0.6);
+}
+.player-spacer {
+  flex: 1;
+}
+.player-speed {
+  position: relative;
+}
+.player-menu {
+  position: absolute;
+  right: 0;
+  bottom: 38px;
+  margin: 0;
+  padding: 4px;
+  list-style: none;
+  min-width: 96px;
+  border-radius: 8px;
+  background: rgb(20 22 28 / 0.96);
+  border: 1px solid var(--border);
+}
+.player-menu button {
+  width: 100%;
+  padding: 6px 10px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text);
+  text-align: left;
+  font-size: 13px;
+  cursor: pointer;
+}
+.player-menu.wide {
+  min-width: 170px;
+}
+.player-menu button {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.player-menu button:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+.menu-check {
+  display: inline-grid;
+  width: 14px;
+  place-items: center;
+}
+.player-btn.text {
+  gap: 6px;
+  grid-auto-flow: column;
+}
+.player-track-name {
+  max-width: 120px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.player-error {
+  margin-right: 8px;
+  font-size: 12px;
+  color: var(--loss);
+}
+.player-menu button:hover {
+  background: rgb(255 255 255 / 0.08);
+}
+.player-menu button.active {
+  color: var(--accent);
+}
+@media (max-width: 560px) {
+  .player-btn[title^="Previous frame"],
+  .player-btn[title^="Next frame"] {
+    display: none;
+  }
+}
+
+/* Death review banner over the video */
+.review-banner {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  max-width: 100%;
+  padding: 6px 8px 6px 10px;
+  border-radius: 8px;
+  background: rgb(0 0 0 / 0.72);
+  border: 1px solid rgb(248 113 113 / 0.45);
+  color: #fff;
+  font-size: 13px;
+  backdrop-filter: blur(4px);
+}
+.review-banner .review-count {
+  color: var(--death);
+  font-weight: 600;
+  white-space: nowrap;
+}
+.review-banner .review-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.review-banner .player-btn {
+  min-width: 28px;
+  height: 28px;
+}
+
 .timeline-wrap {
   display: flex;
   align-items: flex-start;
@@ -667,6 +981,50 @@ select {
   padding: 4px 8px;
   font: inherit;
   font-size: 14px;
+}
+
+.segment.best {
+  background: color-mix(in srgb, var(--multikill) 22%, transparent);
+  box-shadow: inset 0 2px 0 var(--multikill);
+}
+
+.highlight-label .best-star {
+  color: var(--multikill);
+  fill: var(--multikill);
+  vertical-align: -2px;
+  margin-right: 6px;
+}
+
+.tag-pill {
+  display: inline-block;
+  margin-left: 8px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  line-height: 16px;
+  vertical-align: 1px;
+  color: var(--muted);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  white-space: nowrap;
+}
+.tag-pill.stolen,
+.tag-pill.shutdown {
+  color: var(--multikill);
+  border-color: color-mix(in srgb, var(--multikill) 40%, transparent);
+}
+
+.play-mode {
+  margin-left: auto;
+}
+
+.btn.on {
+  border-color: var(--death);
+  color: var(--death);
+}
+
+.btn svg {
+  vertical-align: -2px;
 }
 
 .segment.edit-range {
@@ -1273,39 +1631,6 @@ button.cloud-btn:hover {
 .video-checks {
   margin-top: 12px;
 }
-
-.log-head {
-  margin-top: 16px;
-  align-items: center;
-}
-
-.log-head h3 {
-  margin: 0;
-  font-size: 15px;
-}
-
-.log {
-  margin: 8px 0 0;
-  max-height: 320px;
-  overflow: auto;
-  padding: 10px 12px;
-  background: var(--bg);
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  font: 12px/1.5 "Cascadia Mono", Consolas, monospace;
-  white-space: pre-wrap;
-  word-break: break-all;
-  color: var(--muted);
-}
-
-.log-line.warn {
-  color: var(--multikill);
-}
-
-.log-line.error {
-  color: var(--loss);
-}
-
 .path-inline {
   font-family: "Cascadia Mono", Consolas, monospace;
   word-break: break-all;
@@ -1550,6 +1875,21 @@ button.cloud-btn:hover {
   stroke-width: 2;
   stroke-linejoin: round;
   stroke-linecap: round;
+}
+
+.rank-dot {
+  fill: var(--muted);
+  stroke: var(--surface);
+  stroke-width: 1.5;
+}
+.rank-dot.win {
+  fill: var(--win);
+}
+.rank-dot.loss {
+  fill: var(--loss);
+}
+.rank-dot.hover {
+  stroke-width: 2;
 }
 
 .series-dot {
@@ -1800,4 +2140,77 @@ button.cloud-btn:hover {
 
 .item-stats .wr-bar {
   width: 48px;
+}
+
+/* Rank card */
+.rank-body {
+  display: grid;
+  grid-template-columns: minmax(150px, 200px) minmax(0, 1fr);
+  gap: 16px;
+  align-items: center;
+}
+@media (max-width: 720px) {
+  .rank-body {
+    grid-template-columns: 1fr;
+  }
+}
+.rank-summary {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.rank-now {
+  font-size: 22px;
+  font-weight: 600;
+  line-height: 1.2;
+}
+.filter-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* Audio track names (settings) */
+.subhead {
+  margin: 16px 0 4px;
+  font-size: 14px;
+}
+.track-names {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 10px;
+  margin-top: 8px;
+}
+.track-names label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.mic-picker {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 2px 0 6px 24px;
+}
+.mic-picker select {
+  max-width: 100%;
+  min-width: 0;
+}
+
+.save-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.save-state svg {
+  color: var(--ok);
+}
+
+.check-inline {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
 }

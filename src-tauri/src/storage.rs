@@ -143,6 +143,9 @@ pub fn enforce_cap(root: &Path, cap_bytes: Option<u64>, keep: &dyn Fn(&str) -> b
 }
 
 /// Remove a game's full recording but keep its data and clips.
+/// Per-game folder with audio-only copies of the recording's tracks.
+pub const AUDIO_CACHE_DIR: &str = "audio";
+
 pub fn delete_recording(root: &Path, id: &str) -> Result<()> {
     clips::update_record(root, id, |r| {
         if let Some(file) = r.video_file.as_deref() {
@@ -151,6 +154,8 @@ pub fn delete_recording(root: &Path, id: &str) -> Result<()> {
                 std::fs::remove_file(path)?;
             }
         }
+        // Audio copies made for the player's track switch.
+        let _ = std::fs::remove_dir_all(r.dir(root).join(AUDIO_CACHE_DIR));
         r.video_removed = true;
         Ok(())
     })

@@ -1,5 +1,6 @@
 //! User settings, persisted as JSON in the app config directory.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::RwLock;
 
@@ -25,11 +26,17 @@ impl Default for VideoSettings {
     }
 }
 
+const MAX_TRACK_NAME: usize = 40;
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct AudioSettings {
     pub record_mic: bool,
     pub record_discord: bool,
+    /// Microphone endpoint id, or `default` for the Windows default device.
+    pub mic_device: String,
+    /// Custom names for the audio tracks (`all`, `game`, `mic`, `discord`).
+    pub track_names: BTreeMap<String, String>,
 }
 
 impl AudioSettings {
@@ -49,7 +56,12 @@ impl AudioSettings {
 
 impl Default for AudioSettings {
     fn default() -> Self {
-        Self { record_mic: true, record_discord: true }
+        Self {
+            record_mic: true,
+            record_discord: true,
+            mic_device: crate::audio_devices::DEFAULT_DEVICE.into(),
+            track_names: BTreeMap::new(),
+        }
     }
 }
 
@@ -105,7 +117,7 @@ pub fn mode_of(queue_id: Option<i64>, game_mode: Option<&str>) -> Mode {
         _ => {}
     }
     match queue_id {
-        Some(420 | 440) => Mode::Ranked,
+        Some(420 | 440 | 710) => Mode::Ranked,
         Some(400 | 430 | 480 | 490) => Mode::Normal,
         Some(100 | 450 | 2400) => Mode::Aram,
         Some(1700 | 1710) => Mode::Arena,
@@ -177,7 +189,11 @@ pub struct Settings {
     pub hotkey: HotkeySettings,
     pub notifications: bool,
     pub launch_at_startup: bool,
+    /// Look for a new release at start and every few hours.
+    pub auto_update_check: bool,
     pub cloud: crate::cloud::CloudSettings,
+    /// Default filters of the Library and Stats tabs. Only the UI reads them.
+    pub view_defaults: serde_json::Value,
 }
 
 impl Default for Settings {
@@ -191,7 +207,9 @@ impl Default for Settings {
             hotkey: HotkeySettings::default(),
             notifications: true,
             launch_at_startup: false,
+            auto_update_check: true,
             cloud: crate::cloud::CloudSettings::default(),
+            view_defaults: serde_json::Value::Object(Default::default()),
         }
     }
 }
@@ -217,6 +235,9 @@ impl Settings {
         if !(5..=300).contains(&self.hotkey.seconds) {
             bail!("hotkey clip length must be 5–300 seconds");
         }
+        if self.audio.track_names.values().any(|n| n.chars().count() > MAX_TRACK_NAME) {
+            bail!("audio track names can be at most {MAX_TRACK_NAME} characters");
+        }
         self.cloud.validate()?;
         if !self.recordings_dir.is_absolute() {
             bail!("recordings folder must be an absolute path");
@@ -232,6 +253,7 @@ impl Settings {
             video_bitrate_kbps: self.video.bitrate_kbps,
             audio_bitrate_kbps: 160,
             record_mic: self.audio.record_mic,
+            mic_device: self.audio.mic_device.clone(),
             record_discord: self.audio.record_discord,
         }
     }
@@ -290,6 +312,7 @@ mod tests {
     #[test]
     fn classifies_modes() {
         assert_eq!(mode_of(Some(420), Some("CLASSIC")), Mode::Ranked);
+        assert_eq!(mode_of(Some(710), Some("CLASSIC")), Mode::Ranked);
         assert_eq!(mode_of(Some(490), Some("CLASSIC")), Mode::Normal);
         assert_eq!(mode_of(Some(450), Some("ARAM")), Mode::Aram);
         assert_eq!(mode_of(Some(3140), Some("PRACTICETOOL")), Mode::Practice);

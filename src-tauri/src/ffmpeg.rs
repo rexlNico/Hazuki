@@ -178,6 +178,16 @@ impl Ffmpeg {
         self.run(cmd)
     }
 
+    /// Copy one audio stream (0 = the combined track) into an audio-only file.
+    pub fn extract_audio(&self, input: &Path, stream: usize, output: &Path) -> Result<()> {
+        let mut cmd = self.command();
+        cmd.arg("-i")
+            .arg(input)
+            .args(["-map", &format!("0:a:{stream}"), "-vn", "-c", "copy", "-movflags", "+faststart", "-f", "mp4"])
+            .arg(output);
+        self.run(cmd)
+    }
+
     /// Number of audio streams in a video file.
     pub fn audio_stream_count(&self, input: &Path) -> Result<usize> {
         // `ffmpeg -i file` prints the stream list (at info level) and exits with

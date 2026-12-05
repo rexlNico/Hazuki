@@ -137,6 +137,12 @@ impl LcuClient {
     pub async fn eog_stats(&self) -> Result<serde_json::Value> {
         self.get("/lol-end-of-game/v1/eog-stats-block").await
     }
+
+    /// Ranked standing in every queue.
+    pub async fn ranked_stats(&self) -> Result<Vec<crate::rank::RankEntry>> {
+        let stats: serde_json::Value = self.get("/lol-ranked/v1/current-ranked-stats").await?;
+        Ok(crate::rank::parse(&stats))
+    }
 }
 
 #[cfg(test)]

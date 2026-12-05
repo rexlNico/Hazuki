@@ -197,7 +197,7 @@ pub fn spawn_backlog(app: AppHandle, ffmpeg: Arc<Ffmpeg>, settings: Arc<Settings
     });
 }
 
-fn game_running(app: &AppHandle) -> bool {
+pub(crate) fn game_running(app: &AppHandle) -> bool {
     app.try_state::<SharedStatus>().is_some_and(|s| {
         let s = s.0.lock().unwrap();
         s.recording || s.phase.as_deref().is_some_and(crate::watcher::is_in_game_phase)

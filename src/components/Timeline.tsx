@@ -6,6 +6,7 @@ import { formatTime, type Moment } from "../api";
 interface Span {
   start: number;
   end: number;
+  best?: boolean;
 }
 
 /** Marker diameter plus a small gap. */
@@ -167,7 +168,7 @@ export default function Timeline(props: {
         >
           <div className="timeline-track" style={{ height: trackHeight }}>
             {highlights.map((h, i) => (
-              <span key={i} className="segment" style={span(h)} />
+              <span key={i} className={`segment ${h.best ? "best" : ""}`} style={span(h)} />
             ))}
             {range && <span className="segment edit-range" style={span(range)} />}
             {moments.map((m, i) => (

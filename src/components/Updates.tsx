@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { getVersion } from "@tauri-apps/api/app";
 import { check, type Update } from "@tauri-apps/plugin-updater";
 import { relaunch } from "@tauri-apps/plugin-process";
+import { onUpdateAvailable, pendingUpdate } from "../api";
 
 type UpdateState =
   | { kind: "idle" }
@@ -25,15 +26,29 @@ async function install(update: Update, onProgress: (percent: number | null) => v
   await relaunch();
 }
 
-/** Quiet check on startup; shows a slim banner only when an update exists. */
+/**
+ * Slim banner shown once the background check (at start, then every few
+ * hours) has found an update.
+ */
 export function UpdateBanner({ recording }: { recording: boolean }) {
   const [state, setState] = useState<UpdateState>({ kind: "idle" });
 
   useEffect(() => {
-    // Failures (offline, no releases yet) are not worth bothering the user about.
-    check()
-      .then((u) => u && setState({ kind: "available", update: u }))
+    // The check itself runs in the app; fetch the installable update when it finds one.
+    const load = () =>
+      check()
+        .then((u) => u && setState((s) => (s.kind === "installing" ? s : { kind: "available", update: u })))
+        // Failures (offline, no releases yet) are not worth bothering the user about.
+        .catch(() => {});
+    pendingUpdate()
+      .then((v) => {
+        if (v) load();
+      })
       .catch(() => {});
+    const unlisten = onUpdateAvailable(load);
+    return () => {
+      unlisten.then((fn) => fn());
+    };
   }, []);
 
   if (state.kind === "available") {

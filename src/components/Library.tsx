@@ -1,10 +1,12 @@
 import { useEffect, useMemo, useState } from "react";
+import { DATES, RESULTS, type DateFilter, type ResultFilter } from "../viewOptions";
 import { ChampionIcon } from "./Icons";
 import { Cloud, CloudCheck, CloudOff } from "lucide-react";
 import { useCloudEnabled } from "../uploads";
 import {
   formatDuration,
   formatTime,
+  getViewDefaults,
   listGames,
   onClipsReady,
   onGameEvent,
@@ -20,8 +22,6 @@ import {
 
 const MAX_FEED = 50;
 
-type ResultFilter = "all" | "Win" | "Lose";
-type DateFilter = "all" | "today" | "week" | "month";
 
 const DATE_RANGES: Record<Exclude<DateFilter, "all">, number> = {
   today: 1,
@@ -70,6 +70,17 @@ export default function Library({ status, onOpen }: { status: Status | null; onO
   const [result, setResult] = useState<ResultFilter>("all");
   const [date, setDate] = useState<DateFilter>("all");
 
+  // Start with the default filters from the settings.
+  useEffect(() => {
+    getViewDefaults().then(({ library: d }) => {
+      if (!d) return;
+      if (d.queue) setQueue(d.queue);
+      if (d.result === "Win" || d.result === "Lose") setResult(d.result);
+      if (d.date && d.date in DATE_RANGES) setDate(d.date as DateFilter);
+      if (d.favoritesOnly) setFavoritesOnly(true);
+    });
+  }, []);
+
   useEffect(() => {
     const refresh = () => listGames().then(setGames);
     refresh();
@@ -98,10 +109,12 @@ export default function Library({ status, onOpen }: { status: Status | null; onO
     () => [...new Set(games.map((g) => g.champion).filter(Boolean) as string[])].sort(),
     [games],
   );
-  const queues = useMemo(
-    () => [...new Set(games.map((g) => g.queueId).filter((q) => q != null) as number[])],
-    [games],
-  );
+  const queues = useMemo(() => {
+    const list = new Set(games.map((g) => g.queueId).filter((q) => q != null) as number[]);
+    // Keep a default queue selectable even before a game of it exists.
+    if (queue !== "all") list.add(Number(queue));
+    return [...list];
+  }, [games, queue]);
 
   const filtered = games.filter(
     (g) =>
@@ -160,15 +173,18 @@ export default function Library({ status, onOpen }: { status: Status | null; onO
             ))}
           </select>
           <select value={result} onChange={(e) => setResult(e.target.value as ResultFilter)}>
-            <option value="all">Wins & losses</option>
-            <option value="Win">Wins</option>
-            <option value="Lose">Losses</option>
+            {RESULTS.map((r) => (
+              <option key={r.value} value={r.value}>
+                {r.label}
+              </option>
+            ))}
           </select>
           <select value={date} onChange={(e) => setDate(e.target.value as DateFilter)}>
-            <option value="all">Any time</option>
-            <option value="today">Today</option>
-            <option value="week">Last 7 days</option>
-            <option value="month">Last 30 days</option>
+            {DATES.map((d) => (
+              <option key={d.value} value={d.value}>
+                {d.label}
+              </option>
+            ))}
           </select>
           <label className="toggle inline-toggle">
             <input type="checkbox" checked={favoritesOnly} onChange={(e) => setFavoritesOnly(e.target.checked)} />

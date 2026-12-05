@@ -245,7 +245,7 @@ impl Watcher {
             Some(lcu) => lcu.gameflow_session().await.unwrap_or_default(),
             None => serde_json::Value::Null,
         };
-        let record = GameRecord::new(&session);
+        let mut record = GameRecord::new(&session);
         let config = self.settings.get();
         let mode = settings::mode_of(record.queue_id, record.game_mode.as_deref());
         if !config.modes.records(mode) {
@@ -259,6 +259,9 @@ impl Watcher {
             record.id
         );
 
+        if let Some(lcu) = &self.lcu {
+            record.rank_before = lcu.ranked_stats().await.ok().filter(|r| !r.is_empty());
+        }
         let root = config.recordings_dir;
         let dir = record.dir(&root);
         if let Err(e) = std::fs::create_dir_all(&dir) {
@@ -398,6 +401,12 @@ impl Watcher {
         }
         wait.record.set_eog_stats(stats);
         wait.record.resolve_result();
+        if let (Some(lcu), Some(before)) = (&self.lcu, &wait.record.rank_before)
+            && let Ok(after) = lcu.ranked_stats().await
+            && crate::rank::changed(before, &after)
+        {
+            wait.record.rank_after = Some(after);
+        }
         match wait.record.save(&wait.root) {
             Ok(path) => {
                 log::info!("game saved: {}", path.display());

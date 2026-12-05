@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Copy, ExternalLink, FolderOpen, LoaderCircle, Scissors, Send, Trash2 } from "lucide-react";
+import { ChevronLeft, ChevronRight, Copy, ExternalLink, FolderOpen, LoaderCircle, RotateCcw, Scissors, Send, Skull, Star, Trash2, X } from "lucide-react";
 import { ChampionIcon, ClipKindIcon, ItemIcon, MomentIcon } from "./Icons";
 import Timeline from "./Timeline";
+import VideoPlayer from "./VideoPlayer";
 import BuildOrder from "./BuildOrder";
 import CloudButton from "./CloudButton";
 import { uploadOf, useCloudEnabled, useUploads } from "../uploads";
 import {
+  audioTrack,
   clipSrc,
   copyClip,
   deleteClip,
@@ -17,6 +19,7 @@ import {
   formatTime,
   generateClips,
   getGame,
+  getSettings,
   onClipsReady,
   onGameSaved,
   openClip,
@@ -24,6 +27,8 @@ import {
   revealClip,
   setFavorite,
   shareClip,
+  TAG_LABEL,
+  trackName,
   uploadClip,
   uploadRecording,
   videoSrc,
@@ -47,6 +52,12 @@ interface Range {
   start: number;
   end: number;
 }
+
+type PlayMode = "all" | "highlights" | "best";
+
+/** Death review: start this long before the death, pause this long after. */
+const REVIEW_BEFORE = 15;
+const REVIEW_AFTER = 3;
 
 export default function GameView({ id, onBack }: { id: string; onBack: () => void }) {
   const [detail, setDetail] = useState<GameDetail | null>(null);
@@ -179,14 +190,26 @@ function GameBody({ detail, reload }: { detail: GameDetail; reload: () => void }
   const video = useRef<HTMLVideoElement>(null);
   const [duration, setDuration] = useState(0);
   const [time, setTime] = useState(0);
-  const [highlightsOnly, setHighlightsOnly] = useState(false);
+  const [playMode, setPlayMode] = useState<PlayMode>("all");
   const [playingClip, setPlayingClip] = useState<Clip | null>(null);
   const [range, setRange] = useState<Range | null>(null);
+  /** Index into `deaths` while reviewing deaths. */
+  const [review, setReview] = useState<number | null>(null);
+  /** Pause here (video seconds), used by the death review. */
+  const stopAt = useRef<number | null>(null);
   const { highlights, record } = detail;
   const gameId = record.id;
+  const trackNames = useTrackNames();
+  const tracks = useMemo(
+    () => ["all", ...detail.audioTracks].map((t) => trackName(t, trackNames)),
+    [detail.audioTracks, trackNames],
+  );
 
   const moments = useMemo(() => highlights.flatMap((h) => h.moments), [highlights]);
+  const deaths = useMemo(() => moments.filter((m) => m.kind === "death"), [moments]);
+  const best = useMemo(() => highlights.filter((h) => h.best), [highlights]);
   const current = highlights.findIndex((h) => time >= h.start && time < h.end);
+  const playList = playMode === "best" ? best : playMode === "highlights" ? highlights : null;
 
   const seek = (t: number) => {
     setPlayingClip(null);
@@ -199,21 +222,46 @@ function GameBody({ detail, reload }: { detail: GameDetail; reload: () => void }
     });
   };
 
+  /** Seek from a user action (not the death review). */
+  const userSeek = (t: number) => {
+    stopAt.current = null;
+    seek(t);
+  };
+
+  const reviewDeath = (i: number) => {
+    const d = deaths[i];
+    if (!d) return;
+    setReview(i);
+    setPlayMode("all");
+    stopAt.current = d.videoTime + REVIEW_AFTER;
+    seek(Math.max(0, d.videoTime - REVIEW_BEFORE));
+  };
+
+  const endReview = () => {
+    setReview(null);
+    stopAt.current = null;
+  };
+
   const jump = (dir: 1 | -1) => {
-    const list = dir === 1 ? highlights : [...highlights].reverse();
+    const source = playList ?? highlights;
+    const list = dir === 1 ? source : [...source].reverse();
     // Small tolerance so "previous" from inside a highlight goes to the one before.
     const target = list.find((h) => (dir === 1 ? h.start > time + 0.5 : h.start < time - 1));
-    if (target) seek(target.start);
+    if (target) userSeek(target.start);
   };
 
   const onTimeUpdate = () => {
     const v = video.current;
     if (!v || playingClip) return;
     setTime(v.currentTime);
-    if (!highlightsOnly || v.paused || highlights.length === 0) return;
-    // Outside any highlight: skip ahead to the next one, or stop at the end.
-    if (!highlights.some((h) => v.currentTime >= h.start && v.currentTime < h.end)) {
-      const next = highlights.find((h) => h.start > v.currentTime);
+    if (stopAt.current != null && v.currentTime >= stopAt.current) {
+      stopAt.current = null;
+      v.pause();
+    }
+    if (!playList || v.paused || playList.length === 0) return;
+    // Outside the chosen segments: skip ahead to the next one, or stop at the end.
+    if (!playList.some((h) => v.currentTime >= h.start && v.currentTime < h.end)) {
+      const next = playList.find((h) => h.start > v.currentTime);
       if (next) v.currentTime = next.start;
       else v.pause();
     }
@@ -223,20 +271,51 @@ function GameBody({ detail, reload }: { detail: GameDetail; reload: () => void }
     ? clipSrc(detail.clipsDir, playingClip.file)
     : detail.videoPath && videoSrc(detail.videoPath, detail.record.videoFinalized);
 
+  const reviewing = review != null && !playingClip ? deaths[review] : null;
+
   return (
     <div className="game-layout">
       <section className="player-col">
         {src ? (
-          <video
-            key={src}
-            ref={video}
-            className="video"
+          <VideoPlayer
             src={src}
-            controls
+            videoRef={video}
             autoPlay={!!playingClip}
-            preload="metadata"
-            onLoadedMetadata={(e) => !playingClip && setDuration(e.currentTarget.duration)}
+            markers={playingClip ? [] : highlights}
+            tracks={playingClip ? undefined : tracks}
+            loadTrack={(i) => audioTrack(gameId, i)}
+            onLoadedMetadata={(d) => !playingClip && setDuration(d)}
             onTimeUpdate={onTimeUpdate}
+            overlay={
+              reviewing && (
+                <div className="review-banner" role="status">
+                  <span className="review-count">
+                    Death {review! + 1}/{deaths.length}
+                  </span>
+                  <span className="review-text">
+                    <span className="num">{formatTime(reviewing.gameTime)}</span> · {reviewing.label}
+                    {reviewing.helpers?.length ? ` with ${reviewing.helpers.join(", ")}` : ""}
+                  </span>
+                  <button className="player-btn" title="Previous death" disabled={review === 0} onClick={() => reviewDeath(review! - 1)}>
+                    <ChevronLeft size={16} />
+                  </button>
+                  <button className="player-btn" title="Watch again" onClick={() => reviewDeath(review!)}>
+                    <RotateCcw size={14} />
+                  </button>
+                  <button
+                    className="player-btn"
+                    title="Next death"
+                    disabled={review === deaths.length - 1}
+                    onClick={() => reviewDeath(review! + 1)}
+                  >
+                    <ChevronRight size={16} />
+                  </button>
+                  <button className="player-btn" title="End review" onClick={endReview}>
+                    <X size={15} />
+                  </button>
+                </div>
+              )
+            }
           />
         ) : (
           <div className="video placeholder muted">
@@ -264,7 +343,7 @@ function GameBody({ detail, reload }: { detail: GameDetail; reload: () => void }
                 highlights={highlights}
                 moments={moments}
                 range={range}
-                onSeek={seek}
+                onSeek={userSeek}
               />
             )}
 
@@ -276,7 +355,7 @@ function GameBody({ detail, reload }: { detail: GameDetail; reload: () => void }
                       ‹ Previous
                     </button>
                     <button className="btn" onClick={() => jump(1)}>
-                      Next highlight ›
+                      Next {playMode === "best" ? "best moment" : "highlight"} ›
                     </button>
                   </>
                 )}
@@ -288,15 +367,25 @@ function GameBody({ detail, reload }: { detail: GameDetail; reload: () => void }
                     ✂ Create clip here
                   </button>
                 )}
+                {deaths.length > 0 && (
+                  <button className={`btn ${review != null ? "on" : ""}`} onClick={() => (review != null ? endReview() : reviewDeath(0))}>
+                    <Skull size={14} /> {review != null ? "End death review" : `Review deaths (${deaths.length})`}
+                  </button>
+                )}
                 {highlights.length > 0 && (
-                  <label className="toggle">
-                    <input
-                      type="checkbox"
-                      checked={highlightsOnly}
-                      onChange={(e) => setHighlightsOnly(e.target.checked)}
-                    />
-                    Play highlights only
-                  </label>
+                  <div className="segmented small play-mode" role="group" aria-label="Play">
+                    <button className={playMode === "all" ? "active" : ""} onClick={() => setPlayMode("all")}>
+                      Whole game
+                    </button>
+                    <button className={playMode === "highlights" ? "active" : ""} onClick={() => setPlayMode("highlights")}>
+                      Highlights
+                    </button>
+                    {best.length > 0 && (
+                      <button className={playMode === "best" ? "active" : ""} onClick={() => setPlayMode("best")}>
+                        Best moments
+                      </button>
+                    )}
+                  </div>
                 )}
               </div>
             )}
@@ -310,7 +399,7 @@ function GameBody({ detail, reload }: { detail: GameDetail; reload: () => void }
                 time={time}
                 defaultLabel={highlights.find((h) => h.start === range.start)?.label ?? ""}
                 onChange={setRange}
-                onPreview={() => seek(range.start)}
+                onPreview={() => userSeek(range.start)}
                 onClose={() => setRange(null)}
                 onExported={reload}
               />
@@ -322,9 +411,18 @@ function GameBody({ detail, reload }: { detail: GameDetail; reload: () => void }
           highlights={highlights}
           current={playingClip ? -1 : current}
           canSeek={!!detail.videoPath}
-          onSeek={seek}
+          onSeek={userSeek}
           onEdit={(h) => setRange({ start: h.start, end: h.end })}
         />
+
+        {deaths.length > 0 && (
+          <DeathList
+            deaths={deaths}
+            current={review}
+            canSeek={!!detail.videoPath}
+            onReview={reviewDeath}
+          />
+        )}
       </section>
 
       <aside className="stats-col">
@@ -338,7 +436,7 @@ function GameBody({ detail, reload }: { detail: GameDetail; reload: () => void }
           build={record.build ?? []}
           canSeek={!!detail.videoPath}
           // Game clock → video time, starting a moment before the purchase.
-          onSeek={(gameTime) => seek(Math.max(0, gameTime + (record.gameTimeOffset ?? 0) - 3))}
+          onSeek={(gameTime) => userSeek(Math.max(0, gameTime + (record.gameTimeOffset ?? 0) - 3))}
         />
         <StatsPanel detail={detail} />
       </aside>
@@ -346,7 +444,49 @@ function GameBody({ detail, reload }: { detail: GameDetail; reload: () => void }
   );
 }
 
-const TRACK_LABEL: Record<string, string> = { game: "Game", mic: "Microphone", discord: "Discord" };
+function DeathList(props: {
+  deaths: Moment[];
+  current: number | null;
+  canSeek: boolean;
+  onReview: (i: number) => void;
+}) {
+  const { deaths, current, canSeek, onReview } = props;
+  return (
+    <section className="card">
+      <div className="card-head">
+        <h2>Deaths</h2>
+        <span className="muted small">Each one plays from {REVIEW_BEFORE}s before and pauses just after</span>
+      </div>
+      <ul className="highlights">
+        {deaths.map((d, i) => (
+          <li key={i} className={`highlight-row ${i === current ? "active" : ""}`}>
+            <button className="highlight-main" onClick={() => onReview(i)} disabled={!canSeek}>
+              <span className="time">{formatTime(d.gameTime)}</span>
+              <span className="highlight-label">{d.label}</span>
+              <span className="kinds">
+                {[d.champion, ...(d.helpers ?? [])].filter(Boolean).map((c, j) => (
+                  <ChampionIcon key={`${c}-${j}`} name={c} size={22} />
+                ))}
+              </span>
+              <span className="muted num small">{d.helpers?.length ? `+${d.helpers.length}` : "1v1"}</span>
+            </button>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
+/** Custom audio track names from the settings. */
+function useTrackNames() {
+  const [names, setNames] = useState<Record<string, string>>({});
+  useEffect(() => {
+    getSettings()
+      .then((s) => setNames(s.audio.trackNames ?? {}))
+      .catch(() => {});
+  }, []);
+  return names;
+}
 
 function ClipEditor(props: {
   gameId: string;
@@ -361,6 +501,7 @@ function ClipEditor(props: {
   onExported: () => void;
 }) {
   const { gameId, range, duration, time, onChange, onPreview, onClose, onExported } = props;
+  const trackNames = useTrackNames();
   const [label, setLabel] = useState(props.defaultLabel);
   const [audio, setAudio] = useState<AudioChoice>({ game: true, mic: true, discord: true });
   const [maxMb, setMaxMb] = useState<number | null>(null);
@@ -444,7 +585,7 @@ function ClipEditor(props: {
                 checked={audio[t as keyof AudioChoice] ?? false}
                 onChange={(e) => setAudio({ ...audio, [t]: e.target.checked })}
               />
-              {TRACK_LABEL[t] ?? t}
+              {trackName(t, trackNames)}
             </label>
           ))}
           {props.audioTracks.every((t) => !audio[t as keyof AudioChoice]) && (
@@ -487,18 +628,43 @@ function HighlightList(props: {
   onEdit: (h: Highlight) => void;
 }) {
   const { highlights, current, canSeek, onSeek, onEdit } = props;
+  const bestCount = highlights.filter((h) => h.best).length;
+  const [onlyBest, setOnlyBest] = useState(false);
   if (highlights.length === 0) {
     return <p className="muted card">No highlights in this game.</p>;
   }
+  const shown = highlights.map((h, i) => [h, i] as const).filter(([h]) => !onlyBest || h.best);
   return (
     <section className="card">
-      <h2>Highlights</h2>
+      <div className="card-head">
+        <h2>Highlights</h2>
+        {bestCount > 0 && (
+          <div className="segmented small" role="group" aria-label="Show">
+            <button className={!onlyBest ? "active" : ""} onClick={() => setOnlyBest(false)}>
+              All {highlights.length}
+            </button>
+            <button className={onlyBest ? "active" : ""} onClick={() => setOnlyBest(true)}>
+              <Star size={12} /> Best {bestCount}
+            </button>
+          </div>
+        )}
+      </div>
       <ul className="highlights">
-        {highlights.map((h, i) => (
-          <li key={i} className={`highlight-row ${i === current ? "active" : ""}`}>
+        {shown.map(([h, i]) => (
+          <li key={i} className={`highlight-row ${i === current ? "active" : ""} ${h.best ? "best" : ""}`}>
             <button className="highlight-main" onClick={() => onSeek(h.start)} disabled={!canSeek}>
               <span className="time">{formatTime(h.moments[0].gameTime)}</span>
-              <span className="highlight-label">{h.label}</span>
+              <span className="highlight-label">
+                {h.best && <Star size={13} className="best-star" aria-label="Best moment" />}
+                {h.label}
+                {h.tags
+                  .filter((t) => TAG_LABEL[t] && !h.label.toLowerCase().includes(TAG_LABEL[t].toLowerCase()))
+                  .map((t) => (
+                    <span key={t} className={`tag-pill ${t}`}>
+                      {TAG_LABEL[t]}
+                    </span>
+                  ))}
+              </span>
               <span className="kinds">
                 {[...new Set(h.moments.map((m) => m.champion).filter(Boolean))].slice(0, 4).map((c) => (
                   <ChampionIcon key={c} name={c} size={22} />

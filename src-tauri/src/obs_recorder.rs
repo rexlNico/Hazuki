@@ -52,6 +52,8 @@ pub struct RecorderConfig {
     pub video_bitrate_kbps: u32,
     pub audio_bitrate_kbps: u32,
     pub record_mic: bool,
+    /// Endpoint id or `default`.
+    pub mic_device: String,
     pub record_discord: bool,
 }
 
@@ -64,6 +66,7 @@ impl Default for RecorderConfig {
             video_bitrate_kbps: 12_000,
             audio_bitrate_kbps: 160,
             record_mic: true,
+            mic_device: crate::audio_devices::DEFAULT_DEVICE.into(),
             record_discord: true,
         }
     }
@@ -235,7 +238,9 @@ impl ObsRecorder {
         self.scene.add(game_audio)?;
 
         if self.config.record_mic {
-            match self.create_source(SRC_MIC, "microphone", &[("device_id", Setting::Str("default"))]) {
+            // Checked at each start: a chosen device may have been unplugged since.
+            let device = crate::audio_devices::resolve(&self.config.mic_device);
+            match self.create_source(SRC_MIC, "microphone", &[("device_id", Setting::Str(&device))]) {
                 Ok(mic) => {
                     Self::route(&mic, 2)?;
                     self.scene.add(mic)?;
@@ -257,8 +262,8 @@ impl ObsRecorder {
     }
 }
 
-enum Setting {
-    Str(&'static str),
+enum Setting<'a> {
+    Str(&'a str),
     Int(i64),
 }
 

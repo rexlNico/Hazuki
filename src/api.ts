@@ -49,6 +49,10 @@ export interface Moment {
   icon: string;
   /** Other champion involved (victim or killer), when it was a player. */
   champion: string | null;
+  /** Champions that helped the killer (deaths only). */
+  helpers?: string[];
+  /** solo | shutdown | firstBlood | stolen */
+  tags?: string[];
 }
 
 export interface Highlight {
@@ -56,7 +60,22 @@ export interface Highlight {
   end: number;
   label: string;
   moments: Moment[];
+  /** How clip-worthy the segment is. */
+  score: number;
+  /** teamfight | ace | solo | shutdown | firstBlood | stolen */
+  tags: string[];
+  /** Suggested as one of the game's best moments. */
+  best: boolean;
 }
+
+export const TAG_LABEL: Record<string, string> = {
+  teamfight: "Teamfight",
+  ace: "Ace",
+  solo: "Solo kill",
+  shutdown: "Shutdown",
+  firstBlood: "First blood",
+  stolen: "Steal",
+};
 
 /** Raw LCU/Live Client JSON is loosely typed; read it defensively. */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -148,7 +167,71 @@ export interface GameStats {
   vision: number | null;
   /** Final inventory item ids (no consumables or trinket). */
   items: number[];
+  /** TOP | JUNGLE | MIDDLE | BOTTOM | UTILITY */
+  position: string | null;
+  /** Enemy champion in the same role. */
+  opponent: string | null;
+  rankBefore: RankEntry[] | null;
+  rankAfter: RankEntry[] | null;
 }
+
+export interface RankEntry {
+  /** RANKED_SOLO_5x5, RANKED_FLEX_SR, ... */
+  queueType: string;
+  tier: string;
+  /** I–IV; empty for Master and above. */
+  division: string;
+  lp: number;
+  wins: number;
+  losses: number;
+}
+
+export const POSITIONS: Record<string, string> = {
+  TOP: "Top",
+  JUNGLE: "Jungle",
+  MIDDLE: "Mid",
+  BOTTOM: "Bot",
+  UTILITY: "Support",
+};
+
+const TIERS = ["IRON", "BRONZE", "SILVER", "GOLD", "PLATINUM", "EMERALD", "DIAMOND", "MASTER", "GRANDMASTER", "CHALLENGER"];
+const APEX = TIERS.indexOf("MASTER");
+
+/** One number for a rank: 100 per division, LP on top. Master and above share one ladder. */
+export function rankScore(r: RankEntry): number {
+  const tier = TIERS.indexOf(r.tier.toUpperCase());
+  if (tier < 0) return NaN;
+  if (tier >= APEX) return APEX * 400 + r.lp;
+  const div = { IV: 0, III: 1, II: 2, I: 3 }[r.division] ?? 0;
+  return tier * 400 + div * 100 + r.lp;
+}
+
+/** Tier name at a score (for axis labels). */
+export function tierAt(score: number): string {
+  const t = Math.min(APEX, Math.floor(score / 400));
+  const name = TIERS[Math.max(0, t)];
+  return name.charAt(0) + name.slice(1).toLowerCase();
+}
+
+/** Axis label for a division boundary: "Gold II", or "Master +200" above the divisions. */
+export function divisionAt(score: number): string {
+  const tier = Math.floor(score / 400);
+  if (tier >= APEX) return score === APEX * 400 ? "Master" : `+${score - APEX * 400} LP`;
+  const div = ["IV", "III", "II", "I"][Math.floor((score % 400) / 100)];
+  return `${tierAt(score)} ${div}`;
+}
+
+export const rankName = (r: RankEntry) => {
+  const tier = r.tier.charAt(0) + r.tier.slice(1).toLowerCase();
+  return `${tier}${r.division ? ` ${r.division}` : ""} · ${r.lp} LP`;
+};
+
+export const RANK_QUEUES: Record<string, string> = {
+  RANKED_SOLO_5x5: "Solo/Duo",
+  RANKED_FLEX_SR: "Flex",
+};
+export const rankQueueName = (q: string) =>
+  RANK_QUEUES[q] ?? q.replace(/^RANKED_/, "").replace(/_/g, " ").toLowerCase().replace(/^\w/, (c) => c.toUpperCase());
 
 export type CloudProvider = "none" | "nextcloud" | "s3";
 
@@ -200,7 +283,7 @@ export interface UploadedFile {
 export interface Settings {
   recordingsDir: string;
   video: { width: number; height: number; fps: number; bitrateKbps: number; skipLoadingScreen: boolean };
-  audio: { recordMic: boolean; recordDiscord: boolean };
+  audio: { recordMic: boolean; recordDiscord: boolean; micDevice?: string; trackNames?: Record<string, string> };
   modes: {
     ranked: boolean;
     normal: boolean;
@@ -215,6 +298,10 @@ export interface Settings {
   hotkey: { enabled: boolean; shortcut: string; seconds: number };
   notifications: boolean;
   launchAtStartup: boolean;
+  /** Look for updates at start and every few hours. */
+  autoUpdateCheck: boolean;
+  /** Default filters of the Library and Stats tabs. */
+  viewDefaults?: ViewDefaults;
   cloud: CloudSettings;
 }
 
@@ -226,6 +313,31 @@ export interface StorageUsage {
   capBytes: number | null;
   freeBytes: number | null;
 }
+
+export interface AudioDevice {
+  id: string;
+  name: string;
+  /** The current Windows default recording device. */
+  isDefault: boolean;
+}
+export const audioInputDevices = () => invoke<AudioDevice[]>("audio_input_devices");
+
+/** Version found by the background update check, if any. */
+export const pendingUpdate = () => invoke<string | null>("pending_update");
+export const onUpdateAvailable = (cb: (version: string) => void): Promise<UnlistenFn> =>
+  listen<string>("hazuki://update-available", (e) => cb(e.payload));
+
+/** Filters a tab opens with; missing values mean "all". */
+export interface ViewDefaults {
+  library?: { queue?: string; result?: string; date?: string; favoritesOnly?: boolean };
+  stats?: { period?: string; mode?: string; queue?: string; role?: string; group?: string; metric?: string };
+}
+
+/** The saved default filters (empty if they can't be read). */
+export const getViewDefaults = (): Promise<ViewDefaults> =>
+  invoke<Settings>("get_settings")
+    .then((s) => s.viewDefaults ?? {})
+    .catch(() => ({}));
 
 export const getSettings = () => invoke<Settings>("get_settings");
 export const saveSettings = (settings: Settings) => invoke<Settings>("save_settings", { settings });
@@ -271,6 +383,20 @@ export const videoSrc = (path: string, version?: string | number | boolean) =>
   mediaUrl(path) + (version != null && mediaBase ? `?v=${encodeURIComponent(String(version))}` : "");
 export const clipSrc = (clipsDir: string, file: string) => mediaUrl(`${clipsDir}/${file}`);
 
+/** Audio-only copy of one recording track (0 = all sound), for the player's track switch. */
+export const audioTrack = (id: string, track: number) =>
+  invoke<string>("audio_track", { id, track }).then((path) => mediaUrl(path));
+
+/** Default names of the audio tracks; `all` is the combined track. */
+export const TRACK_DEFAULTS: Record<string, string> = {
+  all: "All sound",
+  game: "Game",
+  mic: "Microphone",
+  discord: "Discord",
+};
+export const trackName = (key: string, names?: Record<string, string>) =>
+  names?.[key]?.trim() || TRACK_DEFAULTS[key] || key;
+
 export const generateClips = (id: string) => invoke<Clip[]>("generate_clips", { id });
 export const exportClip = (args: {
   id: string;
@@ -286,7 +412,6 @@ export const shareClip = (id: string, file: string, maxMb: number) =>
   invoke<string>("share_clip", { id, file, maxMb });
 export const copyClip = (id: string, file: string) => invoke<void>("copy_clip", { id, file });
 export const gameStats = () => invoke<GameStats[]>("game_stats");
-export const readLog = (lines: number) => invoke<string[]>("read_log", { lines });
 export const openLogFolder = () => invoke<void>("open_log_folder");
 /** Writes a report file, reveals it and opens a GitHub issue. Returns the file path. */
 export const reportProblem = () => invoke<string>("report_problem");
@@ -314,6 +439,7 @@ export const QUEUES: Record<number, string> = {
   450: "ARAM",
   490: "Quickplay",
   700: "Clash",
+  710: "Ranked 5v5",
   830: "Co-op vs AI",
   840: "Co-op vs AI",
   850: "Co-op vs AI",
