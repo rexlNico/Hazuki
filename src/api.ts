@@ -147,6 +147,8 @@ export interface GameDetail {
   clipsDir: string;
   /** Separate audio tracks in the recording: "game", "mic", "discord". */
   audioTracks: string[];
+  /** Clip files only in the cloud (not on this PC). */
+  missingClips: string[];
 }
 
 export interface GameStats {
@@ -357,6 +359,8 @@ export const setUploadsPaused = (paused: boolean) => invoke<void>("uploads_set_p
 export const clearFinishedUploads = () => invoke<void>("uploads_clear_finished");
 /** Paths relative to the game folder; empty = the game's whole cloud folder. */
 export const deleteCloud = (id: string, paths: string[]) => invoke<void>("delete_cloud", { id, paths });
+/** Copy a backed-up file (`video.mp4`, `clips/<file>`) back to this PC. */
+export const downloadCloud = (id: string, path: string) => invoke<void>("download_cloud", { id, path });
 export const setCloudSecret = (provider: CloudProvider, secret: string) =>
   invoke<void>("set_cloud_secret", { provider, secret });
 export const hasCloudSecret = (provider: CloudProvider) => invoke<boolean>("has_cloud_secret", { provider });
@@ -367,6 +371,17 @@ export const onUpload = (cb: (s: UploadStatus | null) => void): Promise<Unlisten
 
 export const getStatus = () => invoke<Status>("get_status");
 export const listGames = () => invoke<GameSummary[]>("list_games");
+export interface ClipGroup {
+  game: GameSummary;
+  clipsDir: string;
+  clips: Clip[];
+  /** Clip files backed up to the cloud. */
+  uploaded: string[];
+  /** Clip files only in the cloud. */
+  missing: string[];
+}
+/** Every game with clips, newest game first. */
+export const listClips = () => invoke<ClipGroup[]>("list_clips");
 export const getGame = (id: string) => invoke<GameDetail>("get_game", { id });
 export const recordingsRoot = () => invoke<string>("recordings_root");
 /** Local video server (much faster than the asset protocol in WebView2). */

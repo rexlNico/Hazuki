@@ -112,6 +112,14 @@ struct GameDetail {
     clips_dir: String,
     /// Separate audio tracks of the recording (`game`, `mic`, `discord`).
     audio_tracks: Vec<String>,
+    /// Clips that are only in the cloud (file not on this PC).
+    missing_clips: Vec<String>,
+}
+
+/// Clip files of a record that aren't on this PC.
+fn missing_clips(root: &std::path::Path, record: &GameRecord) -> Vec<String> {
+    let dir = clips::clips_dir(root, &record.id);
+    record.clips.iter().filter(|c| !dir.join(&c.file).is_file()).map(|c| c.file.clone()).collect()
 }
 
 fn video_path(r: &GameRecord, root: &std::path::Path) -> Option<PathBuf> {
@@ -192,6 +200,50 @@ async fn list_games(root: State<'_, RecordingsRoot>) -> Result<Vec<GameSummary>,
     .await
 }
 
+/// A game's clips, for the clips page.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ClipGroup {
+    game: GameSummary,
+    /// Absolute folder holding the clip files.
+    clips_dir: String,
+    clips: Vec<clips::Clip>,
+    /// Clip files backed up to the cloud.
+    uploaded: Vec<String>,
+    /// Clip files only in the cloud.
+    missing: Vec<String>,
+}
+
+/// Every game that has clips, newest game first.
+#[tauri::command]
+async fn list_clips(root: State<'_, RecordingsRoot>) -> Result<Vec<ClipGroup>, String> {
+    let root = root.path();
+    blocking(move || {
+        let prefix = format!("{}/", clips::CLIPS_DIR);
+        let mut groups: Vec<ClipGroup> = all_records(&root)
+            .into_iter()
+            .filter(|r| !r.clips.is_empty())
+            .map(|r| {
+                let uploaded = r
+                    .uploaded
+                    .iter()
+                    .filter_map(|u| u.path.strip_prefix(&prefix).map(String::from))
+                    .collect();
+                ClipGroup {
+                    missing: missing_clips(&root, &r),
+                    clips_dir: clips::clips_dir(&root, &r.id).display().to_string(),
+                    clips: r.clips.clone(),
+                    uploaded,
+                    game: GameSummary::new(r, &root),
+                }
+            })
+            .collect();
+        groups.sort_by(|a, b| b.game.started_at.cmp(&a.game.started_at));
+        Ok(groups)
+    })
+    .await
+}
+
 /// Numbers of every saved game for the stats page, newest first.
 #[tauri::command]
 async fn game_stats(root: State<'_, RecordingsRoot>) -> Result<Vec<stats::GameStats>, String> {
@@ -218,6 +270,7 @@ async fn get_game(
             video_path: video_path(&record, &root).map(|p| p.display().to_string()),
             clips_dir: clips::clips_dir(&root, &record.id).display().to_string(),
             audio_tracks: clips::audio_tracks(ffmpeg.as_deref(), &root, &record),
+            missing_clips: missing_clips(&root, &record),
             record,
         })
     })
@@ -472,6 +525,26 @@ async fn delete_cloud(
     uploads::delete_remote(&root.0, &id, &paths).await.map_err(|e| format!("{e:#}"))?;
     uploads.forget(&id, &paths);
     Ok(())
+}
+
+/// Download a backed-up file (`video.mp4`, `clips/<file>`) back to this PC.
+#[tauri::command]
+async fn download_cloud(root: State<'_, RecordingsRoot>, id: String, path: String) -> Result<(), String> {
+    if !valid_id(&id) || path.contains("..") || path.contains('\\') {
+        return Err("invalid cloud path".into());
+    }
+    static BUSY: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    let key = format!("{id}/{path}");
+    {
+        let mut busy = BUSY.lock().unwrap();
+        if busy.contains(&key) {
+            return Err("already downloading".into());
+        }
+        busy.push(key.clone());
+    }
+    let result = uploads::download_remote(&root.0, &id, &path).await.map_err(|e| format!("{e:#}"));
+    BUSY.lock().unwrap().retain(|k| k != &key);
+    result
 }
 
 /// Store the app password / secret key in the Windows Credential Manager.
@@ -737,6 +810,7 @@ pub fn run() {
             get_status,
             recordings_root,
             list_games,
+            list_clips,
             get_game,
             pending_update,
             audio_input_devices,
@@ -761,6 +835,7 @@ pub fn run() {
             uploads_set_paused,
             uploads_clear_finished,
             delete_cloud,
+            download_cloud,
             set_cloud_secret,
             has_cloud_secret,
             test_cloud,

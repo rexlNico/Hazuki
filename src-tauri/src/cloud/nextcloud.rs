@@ -146,6 +146,24 @@ impl Nextcloud {
         Ok(())
     }
 
+    /// `GET` a file into `local`.
+    pub async fn download(&self, remote: &str, local: &Path) -> Result<()> {
+        use tokio::io::AsyncWriteExt;
+        let url = self.files_url(remote).await?;
+        let mut res = self.request(Method::GET, &url).send().await.context("cannot reach Nextcloud")?;
+        match res.status() {
+            StatusCode::NOT_FOUND => bail!("the file is no longer in the cloud"),
+            s if !s.is_success() => bail!("download failed: {s}"),
+            _ => {}
+        }
+        let mut file = tokio::fs::File::create(local).await?;
+        while let Some(chunk) = res.chunk().await.context("download interrupted")? {
+            file.write_all(&chunk).await?;
+        }
+        file.flush().await?;
+        Ok(())
+    }
+
     pub async fn upload(&self, local: &Path, remote: &str, progress: Progress, control: &UploadControl) -> Result<()> {
         let mut file = tokio::fs::File::open(local)
             .await
@@ -393,6 +411,28 @@ mod tests {
         let err = nc.upload(&file, "g1/clips/b.mp4", progress, &control).await.unwrap_err();
         assert!(crate::cloud::control::is_cancelled(&err), "{err:#}");
         std::fs::remove_file(file).unwrap();
+    }
+
+    #[tokio::test]
+    async fn downloads_file_and_reports_missing() {
+        let server = server_with_user().await;
+        Mock::given(method("GET"))
+            .and(path("/remote.php/dav/files/me/Hazuki/g1/clips/a.mp4"))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(vec![7u8; 3000]))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/remote.php/dav/files/me/Hazuki/g1/video.mp4"))
+            .respond_with(ResponseTemplate::new(404))
+            .mount(&server)
+            .await;
+        let nc = Nextcloud::new(&settings(&server.uri()), "app-pass").unwrap();
+        let out = temp_file("download-target", 0);
+        nc.download("g1/clips/a.mp4", &out).await.unwrap();
+        assert_eq!(std::fs::read(&out).unwrap(), vec![7u8; 3000]);
+        let err = nc.download("g1/video.mp4", &out).await.unwrap_err();
+        assert!(err.to_string().contains("no longer in the cloud"));
+        let _ = std::fs::remove_file(out);
     }
 
     #[tokio::test]

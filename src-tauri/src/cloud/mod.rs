@@ -202,6 +202,14 @@ impl CloudTarget {
         }
     }
 
+    /// Download `<base>/<remote>` to `local` (overwritten).
+    pub async fn download(&self, remote: &str, local: &Path) -> Result<()> {
+        match self {
+            Self::Nextcloud(n) => n.download(remote, local).await,
+            Self::S3(s) => s.download(remote, local).await,
+        }
+    }
+
     /// Delete one remote file; a missing file is not an error.
     pub async fn delete_file(&self, remote: &str) -> Result<()> {
         match self {

@@ -71,6 +71,17 @@ impl S3Target {
         Ok(())
     }
 
+    pub async fn download(&self, remote: &str, local: &Path) -> Result<()> {
+        use tokio::io::AsyncWriteExt;
+        let mut file = tokio::fs::File::create(local).await?;
+        self.bucket
+            .get_object_to_writer(self.key(remote), &mut file)
+            .await
+            .context("S3 download failed")?;
+        file.flush().await?;
+        Ok(())
+    }
+
     pub async fn delete_file(&self, remote: &str) -> Result<()> {
         // S3 deletes are idempotent: a missing key is not an error.
         self.bucket.delete_object(self.key(remote)).await.context("S3 delete failed")?;

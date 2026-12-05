@@ -13,6 +13,7 @@ import {
   deleteClip,
   DISCORD_LIMITS,
   deleteCloud,
+  downloadCloud,
   deleteGame,
   deleteRecording,
   exportClip,
@@ -167,6 +168,11 @@ function GameActions(props: { detail: GameDetail; reload: () => void; onDeleted:
           onUpload={() => uploadRecording(record.id)}
           onDelete={async () => {
             await deleteCloud(record.id, [video]);
+            props.reload();
+          }}
+          local={!!props.detail.videoPath}
+          onDownload={async () => {
+            await downloadCloud(record.id, video);
             props.reload();
           }}
         />
@@ -749,9 +755,15 @@ function ClipList(props: {
       setNotice(`“${c.label}” is copied — paste it anywhere with Ctrl+V.`);
     });
 
+  const missing = new Set(detail.missingClips);
+  const inCloud = (c: Clip) => record.uploaded.some((u) => u.path === `clips/${c.file}`);
+
   const remove = (c: Clip) =>
     act(async () => {
-      if (!confirm(`Delete clip “${c.label}”? This removes the file.`)) return;
+      const msg = inCloud(c)
+        ? `Delete clip “${c.label}” from this PC? The cloud copy stays, so you can download it again.`
+        : `Delete clip “${c.label}”? This removes the file.`;
+      if (!confirm(msg)) return;
       if (playing?.file === c.file) onPlay(null);
       await deleteClip(record.id, c.file);
       reload();
@@ -776,47 +788,62 @@ function ClipList(props: {
       ) : (
         <ul className="clip-list">
           {clips.flatMap((c) => [
-            <li key={c.file} className={playing?.file === c.file ? "active" : ""}>
+            <li key={c.file} className={`${playing?.file === c.file ? "active" : ""} ${missing.has(c.file) ? "cloud-only" : ""}`}>
               <ClipKindIcon kind={c.kind} />
-              <button className="clip-main" onClick={() => onPlay(c)} title="Play in Hazuki">
+              <button
+                className="clip-main"
+                onClick={() => !missing.has(c.file) && onPlay(c)}
+                disabled={missing.has(c.file)}
+                title={missing.has(c.file) ? "Only in the cloud — download it to play" : "Play in Hazuki"}
+              >
                 <span className="clip-label">{c.label}</span>
                 <span className="muted small">
                   {c.kind === "auto" ? "Highlight" : c.kind === "hotkey" ? "Hotkey" : "Edited"} · {Math.round(c.end - c.start)}s
+                  {missing.has(c.file) && " · only in cloud"}
                 </span>
               </button>
               <span className="clip-actions">
                 {cloudEnabled && (
                   <CloudButton
                     status={uploadOf(uploads, record.id, `clips/${c.file}`)}
-                    uploaded={record.uploaded.some((u) => u.path === `clips/${c.file}`)}
+                    uploaded={inCloud(c)}
                     onUpload={() => uploadClip(record.id, c.file)}
                     onDelete={async () => {
                       await deleteCloud(record.id, [`clips/${c.file}`]);
                       reload();
                     }}
+                    local={!missing.has(c.file)}
+                    onDownload={async () => {
+                      await downloadCloud(record.id, `clips/${c.file}`);
+                      reload();
+                    }}
                   />
                 )}
-                <button
-                  className={`icon-btn ${shareMenu === c.file ? "on" : ""}`}
-                  title="Send to Discord (makes a small copy and puts it on the clipboard)"
-                  disabled={sharing !== null}
-                  aria-expanded={shareMenu === c.file}
-                  onClick={() => setShareMenu(shareMenu === c.file ? null : c.file)}
-                >
-                  {sharing === c.file ? <LoaderCircle size={15} className="spin" /> : <Send size={15} />}
-                </button>
-                <button className="icon-btn" title="Copy file (paste with Ctrl+V)" onClick={() => copy(c)}>
-                  <Copy size={15} />
-                </button>
-                <button className="icon-btn" title="Open in video player" onClick={() => act(() => openClip(record.id, c.file))}>
-                  <ExternalLink size={15} />
-                </button>
-                <button className="icon-btn" title="Show in folder" onClick={() => act(() => revealClip(record.id, c.file))}>
-                  <FolderOpen size={15} />
-                </button>
-                <button className="icon-btn danger" title="Delete clip" onClick={() => remove(c)}>
-                  <Trash2 size={15} />
-                </button>
+                {!missing.has(c.file) && (
+                  <>
+                    <button
+                      className={`icon-btn ${shareMenu === c.file ? "on" : ""}`}
+                      title="Send to Discord (makes a small copy and puts it on the clipboard)"
+                      disabled={sharing !== null}
+                      aria-expanded={shareMenu === c.file}
+                      onClick={() => setShareMenu(shareMenu === c.file ? null : c.file)}
+                    >
+                      {sharing === c.file ? <LoaderCircle size={15} className="spin" /> : <Send size={15} />}
+                    </button>
+                    <button className="icon-btn" title="Copy file (paste with Ctrl+V)" onClick={() => copy(c)}>
+                      <Copy size={15} />
+                    </button>
+                    <button className="icon-btn" title="Open in video player" onClick={() => act(() => openClip(record.id, c.file))}>
+                      <ExternalLink size={15} />
+                    </button>
+                    <button className="icon-btn" title="Show in folder" onClick={() => act(() => revealClip(record.id, c.file))}>
+                      <FolderOpen size={15} />
+                    </button>
+                    <button className="icon-btn danger" title="Delete clip" onClick={() => remove(c)}>
+                      <Trash2 size={15} />
+                    </button>
+                  </>
+                )}
               </span>
             </li>,
             shareMenu === c.file && (

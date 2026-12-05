@@ -1,5 +1,5 @@
-import { useState } from "react";
-import { CloudAlert, CloudCheck, CloudUpload, LoaderCircle, Pause } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { CloudAlert, CloudCheck, CloudDownload, CloudUpload, LoaderCircle, Pause, Trash2 } from "lucide-react";
 import type { UploadStatus } from "../api";
 import { percent } from "../uploads";
 
@@ -13,10 +13,38 @@ export default function CloudButton(props: {
   onUpload: () => Promise<void>;
   /** Remove the cloud copy (asks for confirmation). */
   onDelete?: () => Promise<void>;
+  /** Copy the file from the cloud back to this PC. */
+  onDownload?: () => Promise<void>;
+  /** The file is on this PC (default true). */
+  local?: boolean;
   label?: string;
 }) {
-  const { status, uploaded, onUpload, onDelete, label } = props;
+  const { status, uploaded, onUpload, onDelete, onDownload, label, local = true } = props;
   const [error, setError] = useState<string | null>(null);
+  /** Open menu's position (fixed, so scrolling lists don't clip it). */
+  const [menu, setMenu] = useState<{ top: number; right: number } | null>(null);
+  const [downloading, setDownloading] = useState(false);
+  const wrap = useRef<HTMLSpanElement>(null);
+
+  // Close the menu on a click elsewhere or Escape.
+  useEffect(() => {
+    if (!menu) return;
+    const down = (e: MouseEvent) => {
+      if (!wrap.current?.contains(e.target as Node)) setMenu(null);
+    };
+    const key = (e: KeyboardEvent) => e.key === "Escape" && setMenu(null);
+    const close = () => setMenu(null);
+    document.addEventListener("mousedown", down);
+    document.addEventListener("keydown", key);
+    document.addEventListener("scroll", close, true);
+    window.addEventListener("resize", close);
+    return () => {
+      document.removeEventListener("mousedown", down);
+      document.removeEventListener("keydown", key);
+      document.removeEventListener("scroll", close, true);
+      window.removeEventListener("resize", close);
+    };
+  }, [menu]);
 
   const start = () => {
     setError(null);
@@ -45,7 +73,7 @@ export default function CloudButton(props: {
     );
   }
   if ((uploaded || state === "done") && state !== "stopped" && state !== "failed") {
-    if (!onDelete) {
+    if (!onDelete && !onDownload) {
       return (
         <span className="cloud-btn done" title="Backed up to the cloud">
           <CloudCheck size={15} />
@@ -53,19 +81,73 @@ export default function CloudButton(props: {
         </span>
       );
     }
+    if (downloading) {
+      return (
+        <span className="cloud-btn busy" title="Downloading from the cloud">
+          <LoaderCircle size={15} className="spin" />
+          {label !== undefined && <span>Downloading…</span>}
+        </span>
+      );
+    }
+    const run = (fn: () => Promise<void>) => {
+      setMenu(null);
+      setError(null);
+      fn().catch((e) => setError(String(e)));
+    };
     return (
-      <button
-        className="cloud-btn done"
-        title="Backed up to the cloud. Click to delete the cloud copy (the local file stays)."
-        onClick={() => {
-          if (!confirm("Delete the cloud copy? The file on this PC is kept.")) return;
-          setError(null);
-          onDelete().catch((e) => setError(String(e)));
-        }}
-      >
-        <CloudCheck size={15} />
-        {label !== undefined && <span>In cloud</span>}
-      </button>
+      <span className="cloud-menu-wrap" ref={wrap}>
+        <button
+          className={`cloud-btn done ${local ? "" : "remote"} ${error ? "failed" : ""}`}
+          title={error ?? (local ? "Backed up to the cloud" : "Only in the cloud — click to download it again")}
+          aria-expanded={!!menu}
+          onClick={(e) => {
+            const r = e.currentTarget.getBoundingClientRect();
+            setMenu(menu ? null : { top: r.bottom + 4, right: window.innerWidth - r.right });
+          }}
+        >
+          {local ? <CloudCheck size={15} /> : <CloudDownload size={15} />}
+          {label !== undefined && <span>{local ? "In cloud" : "Only in cloud"}</span>}
+        </button>
+        {menu && (
+          <span className="cloud-menu" role="menu" style={menu}>
+            {onDownload && (
+              <button
+                role="menuitem"
+                disabled={local}
+                title={local ? "The file is already on this PC" : undefined}
+                onClick={() =>
+                  run(async () => {
+                    setDownloading(true);
+                    try {
+                      await onDownload();
+                    } finally {
+                      setDownloading(false);
+                    }
+                  })
+                }
+              >
+                <CloudDownload size={14} />
+                {local ? "Already on this PC" : "Download to this PC"}
+              </button>
+            )}
+            {onDelete && (
+              <button
+                role="menuitem"
+                className="danger"
+                onClick={() => {
+                  const msg = local
+                    ? "Delete the cloud copy? The file on this PC is kept."
+                    : "Delete the cloud copy? It is the only copy, so the file will be gone for good.";
+                  if (confirm(msg)) run(onDelete);
+                }}
+              >
+                <Trash2 size={14} />
+                Delete from cloud
+              </button>
+            )}
+          </span>
+        )}
+      </span>
     );
   }
   const failed = state === "failed" || error;

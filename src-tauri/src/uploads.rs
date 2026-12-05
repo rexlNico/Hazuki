@@ -432,6 +432,46 @@ async fn run_job(uploads: &Arc<Uploads>, job: &Job, cancel: &Arc<AtomicBool>) ->
     Ok(())
 }
 
+/// Copy a backed-up file (`video.mp4`, `clips/<file>`) from the cloud back
+/// into the game folder. Only for files that are missing on this PC.
+pub async fn download_remote(settings: &SettingsStore, game: &str, path: &str) -> Result<()> {
+    let config = settings.get();
+    let root = config.recordings_dir.clone();
+    let record: GameRecord = serde_json::from_slice(&std::fs::read(root.join(game).join(RECORD_FILE))?)?;
+    if !record.uploaded.iter().any(|u| u.path == path) {
+        anyhow::bail!("this file is not in the cloud");
+    }
+    let local = root.join(game).join(path.replace('/', std::path::MAIN_SEPARATOR_STR));
+    if local.is_file() {
+        anyhow::bail!("the file is already on this PC");
+    }
+    if let Some(dir) = local.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let target = CloudTarget::from_settings(&config.cloud)?;
+    // Download next to it, then move into place, so a broken download never
+    // looks like a complete file.
+    let partial = local.with_extension("download");
+    if let Err(e) = target.download(&format!("{game}/{path}"), &partial).await {
+        let _ = std::fs::remove_file(&partial);
+        return Err(e);
+    }
+    std::fs::rename(&partial, &local)?;
+    log::info!("downloaded {game}/{path} from the cloud");
+
+    let (game, path) = (game.to_string(), path.to_string());
+    tauri::async_runtime::spawn_blocking(move || {
+        clips::update_record(&root, &game, |r| {
+            if r.video_file.as_deref() == Some(path.as_str()) {
+                r.video_removed = false;
+            }
+            Ok(())
+        })
+    })
+    .await??;
+    Ok(())
+}
+
 /// Delete files from cloud storage and drop them from the game's record.
 /// `paths` empty = the game's whole remote folder.
 pub async fn delete_remote(settings: &SettingsStore, game: &str, paths: &[String]) -> Result<()> {
@@ -449,12 +489,18 @@ pub async fn delete_remote(settings: &SettingsStore, game: &str, paths: &[String
         if !root.join(&game).join(RECORD_FILE).is_file() {
             return Ok(()); // game already deleted locally
         }
+        let clips_dir = clips::clips_dir(&root, &game);
         clips::update_record(&root, &game, |r| {
             if paths.is_empty() {
                 r.uploaded.clear();
             } else {
                 r.uploaded.retain(|u| !paths.contains(&u.path));
             }
+            // A clip whose only copy was in the cloud is gone now.
+            let in_cloud: Vec<String> = r.uploaded.iter().map(|u| u.path.clone()).collect();
+            r.clips.retain(|c| {
+                clips_dir.join(&c.file).is_file() || in_cloud.contains(&format!("{}/{}", clips::CLIPS_DIR, c.file))
+            });
             Ok(())
         })
     })

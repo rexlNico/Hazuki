@@ -303,7 +303,11 @@ pub fn delete_clip(root: &Path, id: &str, file: &str) -> Result<()> {
         bail!("invalid clip file name");
     }
     update_record(root, id, |r| {
-        r.clips.retain(|c| c.file != file);
+        // A clip backed up to the cloud stays listed so it can be downloaded again.
+        let in_cloud = r.uploaded.iter().any(|u| u.path == format!("{CLIPS_DIR}/{file}"));
+        if !in_cloud {
+            r.clips.retain(|c| c.file != file);
+        }
         Ok(())
     })?;
     let path = clips_dir(root, id).join(file);
@@ -348,6 +352,44 @@ mod tests {
         let no_mic: Vec<String> = ["game", "discord"].map(String::from).to_vec();
         assert_eq!(audio_map(&no_mic, AudioChoice { game: true, mic: true, discord: true }), AudioMap::Track(0));
         assert_eq!(audio_map(&no_mic, AudioChoice { game: false, mic: false, discord: true }), AudioMap::Track(2));
+    }
+
+    #[test]
+    fn deleting_a_backed_up_clip_keeps_it_listed() {
+        use crate::uploads::UploadedFile;
+        let root = std::env::temp_dir().join(format!("hazuki-clips-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let id = "2026-12-01_10-00-00";
+        let mut r = GameRecord::new(&serde_json::json!({}));
+        r.id = id.into();
+        for file in ["01-kill.mp4", "02-kill.mp4"] {
+            r.clips.push(Clip {
+                file: file.into(),
+                label: "Kill".into(),
+                kind: ClipKind::Auto,
+                start: 0.0,
+                end: 5.0,
+                created_at: Utc::now(),
+            });
+        }
+        r.uploaded.push(UploadedFile {
+            path: "clips/01-kill.mp4".into(),
+            provider: crate::cloud::CloudProvider::Nextcloud,
+            uploaded_at: Utc::now(),
+        });
+        r.save(&root).unwrap();
+        std::fs::create_dir_all(clips_dir(&root, id)).unwrap();
+        for file in ["01-kill.mp4", "02-kill.mp4"] {
+            std::fs::write(clips_dir(&root, id).join(file), b"clip").unwrap();
+        }
+
+        delete_clip(&root, id, "01-kill.mp4").unwrap();
+        delete_clip(&root, id, "02-kill.mp4").unwrap();
+        let r: GameRecord = serde_json::from_slice(&std::fs::read(root.join(id).join(RECORD_FILE)).unwrap()).unwrap();
+        let left: Vec<&str> = r.clips.iter().map(|c| c.file.as_str()).collect();
+        assert_eq!(left, ["01-kill.mp4"]);
+        assert!(!clips_dir(&root, id).join("01-kill.mp4").exists());
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

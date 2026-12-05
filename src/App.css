@@ -921,6 +921,120 @@ select {
   flex: none;
 }
 
+/* Clips page */
+
+.clips-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 420px;
+  gap: 16px;
+  align-items: start;
+}
+
+@media (max-width: 1000px) {
+  .clips-layout {
+    grid-template-columns: 1fr;
+  }
+}
+
+.clips-layout .player-col {
+  position: sticky;
+  top: 0;
+}
+
+.clip-empty {
+  aspect-ratio: 16 / 9;
+  display: grid;
+  place-items: center;
+  background: var(--surface);
+  border: 1px dashed var(--border);
+  border-radius: 10px;
+}
+
+.clip-now {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.clip-now .game-main {
+  flex: 1;
+}
+
+.clips-card .filters {
+  flex-wrap: wrap;
+  align-items: center;
+}
+
+.clips-groups {
+  list-style: none;
+  margin: 8px 0 0;
+  padding: 0;
+  max-height: calc(100vh - 230px);
+  overflow-y: auto;
+}
+
+.clips-groups .clip-list {
+  max-height: none;
+  overflow: visible;
+}
+
+.clip-meta {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.clips-row.solo {
+  gap: 10px;
+}
+
+.clips-row.solo .result-bar,
+.clips-group-head .result-bar {
+  width: 4px;
+  height: 32px;
+  flex: none;
+}
+
+.clips-group {
+  border-top: 1px solid var(--border);
+}
+
+.clips-group-head {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 4px 6px 0;
+  background: transparent;
+  border: 0;
+  text-align: left;
+  cursor: pointer;
+}
+
+.clips-group-head:hover strong {
+  color: var(--accent);
+}
+
+.clips-group-head .game-main {
+  flex: 1;
+}
+
+.clips-group .clip-list li {
+  padding-left: 14px;
+}
+
+.clips-group .clip-list li.cloud-only .clip-label {
+  color: var(--muted);
+}
+
+.clip-list li.cloud-only .clip-main {
+  cursor: default;
+}
+
+.clip-list li.share-row {
+  padding-left: 44px;
+}
+
 .clip-list li.share-row {
   border-top: 0;
   flex-wrap: wrap;
@@ -1452,6 +1566,56 @@ button.cloud-btn:hover {
 }
 
 .cloud-btn.failed {
+  color: var(--loss);
+}
+
+.cloud-btn.remote {
+  color: var(--accent);
+}
+
+.cloud-menu-wrap {
+  position: relative;
+  display: inline-flex;
+}
+
+.cloud-menu {
+  position: fixed;
+  z-index: 50;
+  display: flex;
+  flex-direction: column;
+  min-width: 190px;
+  padding: 4px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  box-shadow: 0 8px 24px rgb(0 0 0 / 0.35);
+}
+
+.cloud-menu button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text);
+  font-size: 13px;
+  text-align: left;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.cloud-menu button:hover:not(:disabled) {
+  background: var(--border);
+}
+
+.cloud-menu button:disabled {
+  color: var(--muted);
+  cursor: default;
+}
+
+.cloud-menu button.danger:hover {
   color: var(--loss);
 }
 
