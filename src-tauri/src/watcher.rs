@@ -45,6 +45,10 @@ pub const EVT_STORAGE_CHANGED: &str = "hazuki://storage-changed";
 
 const IN_GAME_PHASES: &[&str] = &["GameStart", "InProgress", "Reconnect"];
 
+pub fn is_in_game_phase(phase: &str) -> bool {
+    IN_GAME_PHASES.contains(&phase)
+}
+
 #[derive(Debug, Clone, Default, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Status {
@@ -230,7 +234,7 @@ impl Watcher {
     }
 
     fn in_game_phase(&self) -> bool {
-        self.phase.as_deref().is_some_and(|p| IN_GAME_PHASES.contains(&p))
+        self.phase.as_deref().is_some_and(is_in_game_phase)
     }
 
     async fn on_idle(&mut self) -> State {
@@ -323,6 +327,7 @@ impl Watcher {
                     if !game.start_attempted && running {
                         log::info!("game clock started at {t:.1}s");
                         self.start_recording(&mut game);
+                        game.record.starts_in_game = game.recording_started.is_some();
                     }
                     if let Some(started) = game.recording_started
                         && game.record.game_time_offset.is_none()
@@ -421,6 +426,14 @@ impl Watcher {
             // hotkey clips were explicitly asked for during the game.
             let mut new_clips = Vec::new();
             if let Some(ffmpeg) = &ffmpeg {
+                // Before clips: cutting the front shifts the video times they use.
+                match crate::finalize::finalize(ffmpeg, &root, &id, config.video.skip_loading_screen) {
+                    Ok(true) => {
+                        let _ = app.emit(EVT_GAME_SAVED, &id);
+                    }
+                    Ok(false) => {}
+                    Err(e) => log::warn!("could not finalize {id}: {e:#}"),
+                }
                 match clips::generate_hotkey_clips(ffmpeg, &root, &id, config.hotkey.seconds) {
                     Ok(files) => new_clips = files,
                     Err(e) => log::warn!("hotkey clips for {id} failed: {e:#}"),

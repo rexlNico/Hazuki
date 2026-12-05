@@ -70,6 +70,11 @@ impl Ffmpeg {
         exe.is_file().then(|| Self { exe, encoder: OnceLock::new() })
     }
 
+    #[cfg(test)]
+    pub fn at(exe: PathBuf) -> Self {
+        Self { exe, encoder: OnceLock::new() }
+    }
+
     fn command(&self) -> Command {
         let mut cmd = Command::new(&self.exe);
         cmd.args(["-hide_banner", "-loglevel", "error", "-nostdin", "-y"]);
@@ -113,6 +118,60 @@ impl Ffmpeg {
             .arg("-i")
             .arg(input)
             .args(["-t", &format!("{:.3}", end - start)])
+            .args(["-map", "0", "-c", "copy", "-avoid_negative_ts", "make_zero"])
+            .args(["-movflags", "+faststart"])
+            .arg(output);
+        self.run(cmd)
+    }
+
+    /// Same as [`command`](Self::command), at below-normal CPU priority, for
+    /// background work that must not disturb a running game.
+    fn background_command(&self) -> Command {
+        let mut cmd = self.command();
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x0000_4000;
+            cmd.creation_flags(CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS);
+        }
+        cmd
+    }
+
+    /// Container duration in seconds.
+    pub fn duration(&self, input: &Path) -> Result<f64> {
+        let mut cmd = self.command();
+        cmd.args(["-loglevel", "info", "-i"]).arg(input);
+        let out = cmd.output().context("failed to run ffmpeg")?;
+        parse_duration(&String::from_utf8_lossy(&out.stderr)).context("no duration in ffmpeg output")
+    }
+
+    /// Brightness and scene-change score of the first `seconds` of a video,
+    /// sampled twice per second.
+    pub fn frame_stats(&self, input: &Path, seconds: f64) -> Result<Vec<FrameStat>> {
+        let mut cmd = self.background_command();
+        cmd.args(["-loglevel", "info", "-t", &format!("{seconds:.0}"), "-i"])
+            .arg(input)
+            .args(["-an", "-sn", "-vf"])
+            .arg("fps=2,scale=96:-2,signalstats,select='gte(scene,0)',metadata=print")
+            .args(["-f", "null", "-"]);
+        let out = cmd.output().context("failed to run ffmpeg")?;
+        if !out.status.success() {
+            bail!("ffmpeg failed: {}", String::from_utf8_lossy(&out.stderr).lines().last().unwrap_or(""));
+        }
+        Ok(parse_frame_stats(&String::from_utf8_lossy(&out.stderr)))
+    }
+
+    /// Lossless rewrite with the index at the front (so players open it
+    /// instantly), optionally dropping everything before `start` (cut at the
+    /// keyframe at or before it).
+    pub fn remux(&self, input: &Path, start: Option<f64>, output: &Path) -> Result<()> {
+        let mut cmd = self.background_command();
+        if let Some(start) = start {
+            cmd.args(["-ss", &format!("{start:.3}")]);
+        }
+        cmd.arg("-i")
+            .arg(input)
             .args(["-map", "0", "-c", "copy", "-avoid_negative_ts", "make_zero"])
             .args(["-movflags", "+faststart"])
             .arg(output);
@@ -250,5 +309,64 @@ mod tests {
         assert_eq!(plan_size(50_000_000, 30.0, true, 1.0).unwrap().max_height, None);
         // Too long for the limit.
         assert!(plan_size(10_000_000, 600.0, true, 1.0).is_err());
+    }
+}
+
+/// One sampled frame from [`Ffmpeg::frame_stats`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FrameStat {
+    pub time: f64,
+    /// Average brightness (0-255).
+    pub luma: f64,
+    /// Difference to the previous sample (0-1).
+    pub scene: f64,
+}
+
+/// `Duration: 00:34:47.88, ...` -> seconds.
+fn parse_duration(text: &str) -> Option<f64> {
+    let rest = text.split("Duration: ").nth(1)?;
+    let hms = rest.split(',').next()?.trim();
+    let mut parts = hms.split(':').map(|p| p.parse::<f64>().ok());
+    let (h, m, s) = (parts.next()??, parts.next()??, parts.next()??);
+    Some(h * 3600.0 + m * 60.0 + s)
+}
+
+/// Parse `metadata=print` output (`pts_time:` lines followed by key=value lines).
+fn parse_frame_stats(text: &str) -> Vec<FrameStat> {
+    let mut frames: Vec<FrameStat> = Vec::new();
+    for line in text.lines() {
+        if let Some(t) = line.split("pts_time:").nth(1) {
+            if let Ok(time) = t.trim().parse() {
+                frames.push(FrameStat { time, luma: 0.0, scene: 0.0 });
+            }
+        } else if let Some(frame) = frames.last_mut() {
+            let value = |key: &str| line.split(key).nth(1).and_then(|v| v.trim().parse::<f64>().ok());
+            if let Some(v) = value("lavfi.signalstats.YAVG=") {
+                frame.luma = v;
+            } else if let Some(v) = value("lavfi.scene_score=") {
+                frame.scene = v;
+            }
+        }
+    }
+    frames
+}
+
+#[cfg(test)]
+mod probe_tests {
+    use super::*;
+
+    #[test]
+    fn parses_duration_and_frames() {
+        assert_eq!(parse_duration("  Duration: 00:34:47.88, start: 0.000000"), Some(2087.88));
+        let text = "[Parsed_metadata_4 @ 0] frame:0    pts:16      pts_time:8
+                    [Parsed_metadata_4 @ 0] lavfi.signalstats.YAVG=74.2
+                    [Parsed_metadata_4 @ 0] lavfi.scene_score=0.58
+                    [Parsed_metadata_4 @ 0] frame:1    pts:17      pts_time:8.5
+                    [Parsed_metadata_4 @ 0] lavfi.scene_score=0.01
+";
+        let f = parse_frame_stats(text);
+        assert_eq!(f.len(), 2);
+        assert_eq!(f[0], FrameStat { time: 8.0, luma: 74.2, scene: 0.58 });
+        assert_eq!(f[1].time, 8.5);
     }
 }

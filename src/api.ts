@@ -108,6 +108,9 @@ export interface GameRecord {
   result: string | null;
   videoFile: string | null;
   gameTimeOffset: number | null;
+  /** Loading screen cut and index moved to the front. */
+  videoFinalized?: boolean;
+  startsInGame?: boolean;
   events: GameEvent[];
   liveSnapshot: Json | null;
   eogStats: Json | null;
@@ -254,8 +257,19 @@ export const getStatus = () => invoke<Status>("get_status");
 export const listGames = () => invoke<GameSummary[]>("list_games");
 export const getGame = (id: string) => invoke<GameDetail>("get_game", { id });
 export const recordingsRoot = () => invoke<string>("recordings_root");
-export const videoSrc = (path: string) => convertFileSrc(path);
-export const clipSrc = (clipsDir: string, file: string) => convertFileSrc(`${clipsDir}/${file}`);
+/** Local video server (much faster than the asset protocol in WebView2). */
+let mediaBase: string | null = null;
+export const initMedia = () =>
+  invoke<string>("media_base")
+    .then((base) => {
+      mediaBase = base || null;
+    })
+    .catch(() => {});
+const mediaUrl = (path: string) => (mediaBase ? mediaBase + encodeURIComponent(path) : convertFileSrc(path));
+/** `version` changes when the file is rewritten, so the player doesn't mix old and new bytes. */
+export const videoSrc = (path: string, version?: string | number | boolean) =>
+  mediaUrl(path) + (version != null && mediaBase ? `?v=${encodeURIComponent(String(version))}` : "");
+export const clipSrc = (clipsDir: string, file: string) => mediaUrl(`${clipsDir}/${file}`);
 
 export const generateClips = (id: string) => invoke<Clip[]>("generate_clips", { id });
 export const exportClip = (args: {

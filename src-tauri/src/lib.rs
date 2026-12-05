@@ -3,10 +3,12 @@ mod cloud;
 mod desktop;
 mod diagnostics;
 mod ffmpeg;
+mod finalize;
 mod highlights;
 mod items;
 mod lcu;
 mod live;
+mod media_server;
 mod obs_recorder;
 mod recorder;
 mod session;
@@ -125,6 +127,12 @@ fn load_record(root: &std::path::Path, id: &str) -> Result<GameRecord, String> {
     }
     let bytes = std::fs::read(root.join(id).join(RECORD_FILE)).map_err(|e| e.to_string())?;
     serde_json::from_slice(&bytes).map_err(|e| e.to_string())
+}
+
+/// Base URL of the local video server (empty if it couldn't start).
+#[tauri::command]
+fn media_base(base: State<'_, media_server::MediaBase>) -> String {
+    base.0.clone().unwrap_or_default()
 }
 
 #[tauri::command]
@@ -612,8 +620,13 @@ pub fn run() {
             let root = config.recordings_dir.clone();
             std::fs::create_dir_all(&root)?;
             app.manage(RecordingsRoot(store.clone()));
-            // Let the webview stream recorded videos (asset protocol supports range requests).
+            // Videos play through the local video server; the asset protocol
+            // stays as a fallback.
             app.asset_protocol_scope().allow_directory(&root, true)?;
+            let media = tauri::async_runtime::block_on(media_server::start(store.clone()));
+            app.manage(media_server::MediaBase(
+                media.inspect_err(|e| log::error!("video server failed to start: {e:#}")).ok(),
+            ));
 
             // Apply the storage cap from the last session in the background.
             let cap = config.storage.cap_bytes();
@@ -639,6 +652,9 @@ pub fn run() {
                 log::error!("ffmpeg.exe not found next to the executable; clips are disabled");
             }
             app.manage(FfmpegState(ffmpeg.clone()));
+            if let Some(ffmpeg) = &ffmpeg {
+                finalize::spawn_backlog(app.handle().clone(), ffmpeg.clone(), store.clone());
+            }
             let queue_file = app.path().app_data_dir()?.join("upload-queue.json");
             if let Some(dir) = queue_file.parent() {
                 std::fs::create_dir_all(dir)?;
@@ -671,6 +687,7 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            media_base,
             get_status,
             recordings_root,
             list_games,

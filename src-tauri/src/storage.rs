@@ -62,7 +62,7 @@ fn dir_size(path: &Path) -> u64 {
         .sum()
 }
 
-fn free_space(path: &Path) -> Option<u64> {
+pub fn free_space(path: &Path) -> Option<u64> {
     let disks = sysinfo::Disks::new_with_refreshed_list();
     let path = std::fs::canonicalize(path).ok()?;
     // Longest mount point that contains the path (e.g. `D:\`).

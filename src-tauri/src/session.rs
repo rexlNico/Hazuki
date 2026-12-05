@@ -64,6 +64,13 @@ pub struct GameRecord {
     /// (`game`, `mic`, `discord`). `None` for recordings made before this was saved.
     #[serde(default)]
     pub audio_tracks: Option<Vec<String>>,
+    /// Recording started when the game clock did, so there's no loading
+    /// screen in the video.
+    #[serde(default)]
+    pub starts_in_game: bool,
+    /// Loading screen cut and the MP4 index moved to the front (`finalize`).
+    #[serde(default)]
+    pub video_finalized: bool,
 }
 
 impl GameRecord {
@@ -96,6 +103,8 @@ impl GameRecord {
             build: Vec::new(),
             uploaded: Vec::new(),
             audio_tracks: None,
+            starts_in_game: false,
+            video_finalized: false,
         }
     }
 

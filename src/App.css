@@ -352,13 +352,62 @@ select {
   place-items: center;
 }
 
-.timeline {
-  position: relative;
-  height: 32px;
+.timeline-wrap {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.timeline-scroll {
+  flex: 1;
+  min-width: 0;
+  overflow-x: auto;
+  overflow-y: hidden;
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: 6px;
+  scrollbar-width: thin;
+  scrollbar-color: var(--border) transparent;
+}
+
+.timeline {
+  position: relative;
   cursor: pointer;
+}
+
+.timeline-track {
+  position: relative;
+}
+
+.timeline-axis {
+  position: relative;
+  height: 18px;
+  border-top: 1px solid var(--border);
+}
+
+.tick {
+  position: absolute;
+  top: 0;
+  padding-left: 4px;
+  border-left: 1px solid var(--border);
+  font-size: 10px;
+  line-height: 16px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.timeline-zoom {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding-top: 4px;
+}
+
+.zoom-level {
+  min-width: 34px;
+  text-align: center;
 }
 
 .segment {
@@ -417,8 +466,7 @@ select {
 
 .playhead {
   position: absolute;
-  top: -3px;
-  bottom: -3px;
+  top: 0;
   width: 2px;
   margin-left: -1px;
   background: var(--text);
@@ -1721,21 +1769,35 @@ button.cloud-btn:hover {
 
 .item-stats {
   list-style: none;
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(64px, 1fr));
-  gap: 12px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
   margin: 0;
   padding: 0;
 }
 
 .item-stats li {
-  display: flex;
-  flex-direction: column;
+  display: grid;
+  grid-template-columns: 30px minmax(0, 1fr) auto auto;
   align-items: center;
-  gap: 3px;
+  gap: 10px;
   font-size: 13px;
 }
 
+.item-stats .item-icon {
+  border-radius: 6px;
+}
+
+.item-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .item-count {
-  font-weight: 600;
+  white-space: nowrap;
+}
+
+.item-stats .wr-bar {
+  width: 48px;
 }

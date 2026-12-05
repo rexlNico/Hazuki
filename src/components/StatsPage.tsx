@@ -579,19 +579,25 @@ export default function StatsPage({ onOpenGame }: { onOpenGame: (id: string) => 
                     </span>
                   </div>
                   <ul className="item-stats">
-                    {items.map(([id, e]) => (
-                      <li key={id} title={`${e.wins} wins of ${e.decided} games with this item`}>
-                        <ItemIcon id={id} name={`Item ${id}`} />
-                        <span className="item-count num">{e.count}×</span>
-                        <span className="wr-bar thin">
-                          <span
-                            style={{ width: `${(e.decided ? e.wins / e.decided : 0) * 100}%` }}
-                            className={e.decided && e.wins / e.decided >= 0.5 ? "good" : ""}
-                          />
-                        </span>
-                        <span className="muted small num">{pct(e.decided ? e.wins / e.decided : null)}</span>
-                      </li>
-                    ))}
+                    {items.map(([id, e]) => {
+                      const name = dd?.itemNames?.[id] ?? `Item ${id}`;
+                      const rate = e.decided ? e.wins / e.decided : null;
+                      return (
+                        <li key={id} title={`${name}: ${e.wins} wins of ${e.decided} games`}>
+                          <ItemIcon id={id} name={name} size={30} />
+                          <span className="item-name">{name}</span>
+                          <span className="item-count num muted small">
+                            {e.count} game{e.count === 1 ? "" : "s"}
+                          </span>
+                          <span className="wr">
+                            <span className="wr-bar">
+                              <span style={{ width: `${(rate ?? 0) * 100}%` }} className={rate != null && rate >= 0.5 ? "good" : ""} />
+                            </span>
+                            <span className="num small">{pct(rate)}</span>
+                          </span>
+                        </li>
+                      );
+                    })}
                   </ul>
                 </section>
               )}

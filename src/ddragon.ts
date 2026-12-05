@@ -7,7 +7,7 @@
 import { useEffect, useState } from "react";
 
 const BASE = "https://ddragon.leagueoflegends.com";
-const CACHE_KEY = "hazuki.ddragon.v2";
+const CACHE_KEY = "hazuki.ddragon.v3";
 const TTL_MS = 6 * 60 * 60 * 1000;
 
 export interface DDragon {
@@ -16,6 +16,8 @@ export interface DDragon {
   champions: Record<string, string>;
   /** Ids of completed items (nothing builds out of them, 1000+ gold). */
   finishedItems: number[];
+  /** Item id → display name. */
+  itemNames: Record<number, string>;
 }
 
 /** "Cho'Gath" → "chogath", "Nunu & Willump" → "nunuwillump". */
@@ -51,17 +53,19 @@ async function fetchDDragon(): Promise<DDragon> {
     champions[normalize(c.id)] = c.id;
   }
   let finishedItems: number[] = [];
+  const itemNames: Record<number, string> = {};
   try {
-    const items: Record<string, { into?: string[]; gold?: { total: number; purchasable: boolean } }> = (
+    const items: Record<string, { name: string; into?: string[]; gold?: { total: number; purchasable: boolean } }> = (
       await (await fetch(`${BASE}/cdn/${version}/data/en_US/item.json`)).json()
     ).data;
     finishedItems = Object.entries(items)
       .filter(([, i]) => !i.into?.length && i.gold?.purchasable && i.gold.total >= 1000)
       .map(([id]) => Number(id));
+    for (const [id, i] of Object.entries(items)) itemNames[Number(id)] = i.name;
   } catch {
-    // Item data is optional (only used to pick out finished items).
+    // Item data is optional (finished items and names).
   }
-  return { version, champions, finishedItems };
+  return { version, champions, finishedItems, itemNames };
 }
 
 let loading: Promise<DDragon | null> | null = null;

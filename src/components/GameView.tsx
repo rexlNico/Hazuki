@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Copy, ExternalLink, FolderOpen, LoaderCircle, Scissors, Send, Trash2 } from "lucide-react";
 import { ChampionIcon, ClipKindIcon, ItemIcon, MomentIcon } from "./Icons";
+import Timeline from "./Timeline";
 import BuildOrder from "./BuildOrder";
 import CloudButton from "./CloudButton";
 import { uploadOf, useCloudEnabled, useUploads } from "../uploads";
@@ -17,6 +18,7 @@ import {
   generateClips,
   getGame,
   onClipsReady,
+  onGameSaved,
   openClip,
   queueName,
   revealClip,
@@ -57,8 +59,11 @@ export default function GameView({ id, onBack }: { id: string; onBack: () => voi
   useEffect(() => {
     reload();
     const unlisten = onClipsReady((gameId) => gameId === id && reload());
+    // Also fires when the recording was rewritten (loading screen cut).
+    const unlistenSaved = onGameSaved((gameId) => gameId === id && reload());
     return () => {
       unlisten.then((fn) => fn());
+      unlistenSaved.then((fn) => fn());
     };
   }, [id, reload]);
 
@@ -216,7 +221,7 @@ function GameBody({ detail, reload }: { detail: GameDetail; reload: () => void }
 
   const src = playingClip
     ? clipSrc(detail.clipsDir, playingClip.file)
-    : detail.videoPath && videoSrc(detail.videoPath);
+    : detail.videoPath && videoSrc(detail.videoPath, detail.record.videoFinalized);
 
   return (
     <div className="game-layout">
@@ -337,49 +342,6 @@ function GameBody({ detail, reload }: { detail: GameDetail; reload: () => void }
         />
         <StatsPanel detail={detail} />
       </aside>
-    </div>
-  );
-}
-
-function Timeline(props: {
-  duration: number;
-  time: number;
-  highlights: Highlight[];
-  moments: Moment[];
-  range: Range | null;
-  onSeek: (t: number) => void;
-}) {
-  const { duration, time, highlights, moments, range, onSeek } = props;
-  const pct = (t: number) => `${Math.min(100, Math.max(0, (t / duration) * 100))}%`;
-  const span = (r: Range) => ({ left: pct(r.start), width: `calc(${pct(r.end)} - ${pct(r.start)})` });
-
-  const onClick = (e: React.MouseEvent<HTMLDivElement>) => {
-    const rect = e.currentTarget.getBoundingClientRect();
-    onSeek(((e.clientX - rect.left) / rect.width) * duration);
-  };
-
-  return (
-    <div className="timeline" onClick={onClick} role="slider" aria-valuenow={time} aria-valuemax={duration}>
-      {highlights.map((h, i) => (
-        <span key={i} className="segment" style={span(h)} />
-      ))}
-      {range && <span className="segment edit-range" style={span(range)} />}
-      {moments.map((m, i) => (
-        <button
-          key={i}
-          className={`marker ${m.kind}`}
-          style={{ left: pct(m.videoTime) }}
-          title={`${formatTime(m.gameTime)} · ${m.label}`}
-          onClick={(e) => {
-            e.stopPropagation();
-            // Start a little before the moment so the lead-up is visible.
-            onSeek(Math.max(0, m.videoTime - 5));
-          }}
-        >
-          <MomentIcon icon={m.icon} size={11} />
-        </button>
-      ))}
-      <span className="playhead" style={{ left: pct(time) }} />
     </div>
   );
 }
