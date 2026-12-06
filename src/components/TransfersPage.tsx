@@ -112,8 +112,11 @@ function TransferSection(props: {
 
   const items = view?.items ?? [];
   const speeds = useSpeeds(items);
-  const pending = items.filter((i) => ["queued", "uploading", "paused"].includes(i.state));
-  const history = items.filter((i) => !["queued", "uploading", "paused"].includes(i.state));
+  // Failed items that will be tried again on their own stay with the pending ones.
+  const isPending = (i: UploadStatus) => ["queued", "uploading", "paused"].includes(i.state) || !!i.retryAt;
+  const pending = items.filter(isPending);
+  const history = items.filter((i) => !isPending(i));
+  const failedCount = items.filter((i) => i.state === "failed").length;
 
   const act = (fn: () => Promise<unknown>) => {
     setError(null);
@@ -164,7 +167,7 @@ function TransferSection(props: {
                   min={0}
                   step={0.5}
                   autoFocus
-                  placeholder="0 = none"
+                  placeholder="e.g. 15"
                   value={draft}
                   onChange={(e) => setDraft(e.target.value)}
                   onBlur={applyDraft}
@@ -192,6 +195,11 @@ function TransferSection(props: {
               </select>
             )}
           </label>
+          {failedCount > 0 && (
+            <button className="btn ghost small" onClick={() => act(api.retryFailed)} title="Try every failed transfer again now">
+              <RotateCcw size={13} /> Retry all ({failedCount})
+            </button>
+          )}
           {view?.paused ? (
             <button className="btn small" onClick={() => act(() => api.setPaused(false))}>
               <Play size={13} /> Resume
@@ -272,6 +280,8 @@ function QueueRow(props: {
     detail = `${formatBytes(item.sent)} of ${formatBytes(item.total)}${speed ? ` · ${formatBytes(speed)}/s` : ""}${
       eta != null ? ` · ${formatEta(eta)} left` : ""
     }`;
+  else if (item.error && item.retryAt)
+    detail = `${item.error} · trying again at ${new Date(item.retryAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`;
   else if (item.error) detail = item.error;
   else if (item.state === "done" && item.total) detail = formatBytes(item.total);
   else detail = STATE_LABEL[item.state];
@@ -296,7 +306,9 @@ function QueueRow(props: {
         )}
         <span className={`small ${item.state === "failed" ? "error" : "muted"}`}>{detail}</span>
       </button>
-      <span className="queue-state small">{item.state === "uploading" ? `${pct}%` : STATE_LABEL[item.state]}</span>
+      <span className="queue-state small">
+        {item.state === "uploading" ? `${pct}%` : item.retryAt ? "Waiting" : STATE_LABEL[item.state]}
+      </span>
       {onStop && (
         <button className="icon-btn danger" title={`Stop this ${item.direction}`} onClick={onStop}>
           <Square size={14} />

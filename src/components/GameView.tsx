@@ -4,6 +4,7 @@ import { ChampionIcon, ClipKindIcon, ItemIcon, MomentIcon } from "./Icons";
 import Timeline from "./Timeline";
 import VideoPlayer from "./VideoPlayer";
 import BuildOrder from "./BuildOrder";
+import SummaryExport from "./SummaryExport";
 import CloudButton from "./CloudButton";
 import { uploadOf, useCloudEnabled, useDownloads, useUploads } from "../uploads";
 import {
@@ -96,6 +97,9 @@ export default function GameView({ id, onBack }: { id: string; onBack: () => voi
   );
 }
 
+/** Matches `storage::KEEP_DOWNLOADED_DAYS`. */
+const KEEP_DOWNLOADED_DAYS = 7;
+
 function GameTitle({ detail: { record: r } }: { detail: GameDetail }) {
   return (
     <div className="game-title">
@@ -107,6 +111,15 @@ function GameTitle({ detail: { record: r } }: { detail: GameDetail }) {
       <span className="muted">
         {queueName(r.queueId)} · {new Date(r.startedAt).toLocaleString()}
       </span>
+      {r.downloadedAt && !r.videoRemoved && Date.now() - Date.parse(r.downloadedAt) < KEEP_DOWNLOADED_DAYS * 86_400_000 && (
+        <span className="pill" title="Downloaded from the cloud: storage cleanup leaves it alone for a week">
+          Kept until{" "}
+          {new Date(Date.parse(r.downloadedAt) + KEEP_DOWNLOADED_DAYS * 86_400_000).toLocaleDateString(undefined, {
+            day: "numeric",
+            month: "short",
+          })}
+        </span>
+      )}
       {r.videoShrunk && !r.videoRemoved && (
         <span className="pill" title="Re-encoded smaller (720p) by the storage settings">
           Reduced quality
@@ -156,6 +169,7 @@ function GameActions(props: { detail: GameDetail; reload: () => void; onDeleted:
   return (
     <div className="pills">
       {error && <span className="error small">{error}</span>}
+      <SummaryExport detail={props.detail} />
       <button
         className={`btn ghost ${record.favorite ? "fav" : ""}`}
         title="Favourites are never deleted by storage cleanup"

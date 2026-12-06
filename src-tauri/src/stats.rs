@@ -41,6 +41,19 @@ pub struct GameStats {
     pub killed_by: Vec<String>,
     /// Every champion on the enemy team.
     pub enemies: Vec<String>,
+    /// `16.23` once known (filled in from the client's match history).
+    pub patch: Option<String>,
+    /// The other players on the recording player's team.
+    pub allies: Vec<Teammate>,
+}
+
+/// A teammate, by Riot ID, for "played with" stats.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Teammate {
+    /// `Name#TAG`.
+    pub name: String,
+    pub champion: Option<String>,
 }
 
 impl GameStats {
@@ -87,6 +100,8 @@ impl GameStats {
                 .filter_map(|m| m.champion)
                 .collect(),
             enemies: teams(r).map(|t| t.enemy).unwrap_or_default(),
+            patch: r.game_version.as_deref().and_then(crate::patch::patch_of),
+            allies: allies(r),
         }
         .with_matchup(r)
     }
@@ -196,6 +211,55 @@ fn teams_eog(r: &GameRecord) -> Option<Teams> {
     (!ally.is_empty()).then(|| Teams { ally: lane_sorted(ally), enemy: lane_sorted(enemy) })
 }
 
+/// Teammates (not the recording player, no bots), from the end-of-game
+/// stats or else the in-game scoreboard.
+pub fn allies(r: &GameRecord) -> Vec<Teammate> {
+    allies_eog(r).or_else(|| allies_live(r)).unwrap_or_default()
+}
+
+fn allies_eog(r: &GameRecord) -> Option<Vec<Teammate>> {
+    let eog = r.eog_stats.as_ref()?;
+    let local = &eog["localPlayer"];
+    let my_team = local["teamId"].as_i64()?;
+    let me = local["puuid"].as_str();
+    let out: Vec<Teammate> = eog["teams"]
+        .as_array()?
+        .iter()
+        .filter(|t| t["teamId"].as_i64() == Some(my_team))
+        .flat_map(|t| t["players"].as_array().into_iter().flatten())
+        .filter(|p| !p["botPlayer"].as_bool().unwrap_or(false) && !p["isLocalPlayer"].as_bool().unwrap_or(false))
+        .filter(|p| me.is_none() || p["puuid"].as_str() != me)
+        .filter_map(|p| {
+            let name = p["riotIdGameName"].as_str().filter(|n| !n.is_empty())?;
+            let tag = p["riotIdTagLine"].as_str().unwrap_or_default();
+            Some(Teammate {
+                name: if tag.is_empty() { name.to_string() } else { format!("{name}#{tag}") },
+                champion: p["championName"].as_str().filter(|c| !c.is_empty()).map(str::to_owned),
+            })
+        })
+        .collect();
+    (!out.is_empty()).then_some(out)
+}
+
+fn allies_live(r: &GameRecord) -> Option<Vec<Teammate>> {
+    let snapshot = r.live_snapshot.as_ref()?;
+    let me = r.my_player(snapshot)?;
+    Some(
+        snapshot["allPlayers"]
+            .as_array()?
+            .iter()
+            .filter(|p| p["team"] == me["team"] && p["riotId"] != me["riotId"] && !p["isBot"].as_bool().unwrap_or(false))
+            .filter_map(|p| {
+                let name = p["riotId"].as_str().or_else(|| p["summonerName"].as_str()).filter(|n| !n.is_empty())?;
+                Some(Teammate {
+                    name: name.to_string(),
+                    champion: p["championName"].as_str().filter(|c| !c.is_empty()).map(str::to_owned),
+                })
+            })
+            .collect(),
+    )
+}
+
 fn final_items(items: &Value) -> Vec<u32> {
     items
         .as_array()
@@ -227,6 +291,35 @@ mod tests {
         let s = GameStats::new(&r);
         assert_eq!(s.killed_by, ["Zed", "Zed"]);
         assert_eq!(s.enemies, ["Zed"]);
+    }
+
+    #[test]
+    fn lists_teammates() {
+        let mut r = GameRecord::new(&json!({}));
+        r.player = Some("Me#EUW".into());
+        r.game_version = Some("16.23.841.8428".into());
+        r.eog_stats = Some(json!({
+            "localPlayer": {"teamId": 100, "puuid": "me"},
+            "teams": [
+                {"teamId": 100, "players": [
+                    {"puuid": "me", "isLocalPlayer": true, "riotIdGameName": "Me", "riotIdTagLine": "EUW", "championName": "Ahri"},
+                    {"puuid": "d", "riotIdGameName": "Duo", "riotIdTagLine": "123", "championName": "Thresh"},
+                    {"puuid": "b", "botPlayer": true, "riotIdGameName": "Bot", "championName": "Annie"}]},
+                {"teamId": 200, "players": [{"puuid": "e", "riotIdGameName": "Foe", "riotIdTagLine": "EUW", "championName": "Zed"}]}
+            ]
+        }));
+        let s = GameStats::new(&r);
+        assert_eq!(s.allies, [Teammate { name: "Duo#123".into(), champion: Some("Thresh".into()) }]);
+        assert_eq!(s.patch.as_deref(), Some("16.23"));
+
+        // Only the scoreboard.
+        r.eog_stats = None;
+        r.live_snapshot = Some(json!({"allPlayers": [
+            {"riotId": "Me#EUW", "team": "ORDER", "championName": "Ahri"},
+            {"riotId": "Duo#123", "team": "ORDER", "championName": "Thresh"},
+            {"riotId": "Foe#EUW", "team": "CHAOS", "championName": "Zed"}
+        ]}));
+        assert_eq!(allies(&r), [Teammate { name: "Duo#123".into(), champion: Some("Thresh".into()) }]);
     }
 
     #[test]

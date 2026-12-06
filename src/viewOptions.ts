@@ -1,7 +1,7 @@
 /** Filter choices shared by the Library/Stats tabs and their defaults in Settings. */
 
 export type Period = "all" | "30d" | "7d" | "last20";
-export type Group = "champion" | "opponent" | "role" | "mode" | "queue" | "length";
+export type Group = "champion" | "opponent" | "role" | "mode" | "queue" | "length" | "patch" | "season";
 export type Metric = "kda" | "csMin" | "damage" | "vision" | "goldMin";
 export type ResultFilter = "all" | "Win" | "Lose";
 export type DateFilter = "all" | "today" | "week" | "month";
@@ -20,6 +20,8 @@ export const GROUPS: { value: Group; label: string }[] = [
   { value: "mode", label: "Game mode" },
   { value: "queue", label: "Queue" },
   { value: "length", label: "Game length" },
+  { value: "patch", label: "Patch" },
+  { value: "season", label: "Season" },
 ];
 
 export const METRIC_LABELS: Record<Metric, string> = {

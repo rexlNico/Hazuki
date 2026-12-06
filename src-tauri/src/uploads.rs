@@ -48,6 +48,29 @@ impl Direction {
 /// The download queue (managed apart from the upload queue's `Arc<Uploads>`).
 pub struct Downloads(pub Arc<Uploads>);
 const RETRY_DELAYS: [Duration; 2] = [Duration::from_secs(15), Duration::from_secs(90)];
+/// After the quick retries, a failed transfer goes to the back of the queue
+/// again after these waits (connection down, cloud offline for a while).
+const LATER_DELAYS: [Duration; 3] = [Duration::from_secs(5 * 60), Duration::from_secs(20 * 60), Duration::from_secs(60 * 60)];
+
+/// An error retrying can't fix (file missing, not in the cloud, cloud not set up).
+#[derive(Debug)]
+struct Permanent(String);
+
+impl std::fmt::Display for Permanent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Permanent {}
+
+fn permanent(msg: impl Into<String>) -> anyhow::Error {
+    Permanent(msg.into()).into()
+}
+
+fn is_permanent(e: &anyhow::Error) -> bool {
+    e.downcast_ref::<Permanent>().is_some()
+}
 const PROGRESS_EVERY: Duration = Duration::from_millis(500);
 /// Finished/failed/stopped items kept in the list.
 const HISTORY: usize = 50;
@@ -93,6 +116,8 @@ pub struct UploadStatus {
     pub error: Option<String>,
     /// Why a paused upload waits: `user` or `game`.
     pub hold: Option<&'static str>,
+    /// A failed transfer that is tried again on its own at this time.
+    pub retry_at: Option<DateTime<Utc>>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -110,6 +135,14 @@ struct Job {
     path: String,
 }
 
+/// A failed job waiting for its next automatic try.
+struct Delayed {
+    job: Job,
+    due: Instant,
+    /// Automatic rounds used so far.
+    rounds: usize,
+}
+
 struct Current {
     job: Job,
     cancel: Arc<AtomicBool>,
@@ -119,6 +152,9 @@ struct Current {
 struct State {
     queue: VecDeque<Job>,
     current: Option<Current>,
+    delayed: Vec<Delayed>,
+    /// Automatic rounds used by jobs that were moved back into the queue.
+    rounds: Vec<(Job, usize)>,
     /// Latest status per (game, path), insertion-ordered history.
     statuses: Vec<UploadStatus>,
 }
@@ -145,6 +181,7 @@ impl Uploads {
             total: 0,
             error: None,
             hold: None,
+            retry_at: None,
         }
     }
 
@@ -199,7 +236,13 @@ impl Uploads {
     }
 
     fn persist(&self, state: &State) {
-        let jobs: Vec<&Job> = state.current.iter().map(|c| &c.job).chain(state.queue.iter()).collect();
+        let jobs: Vec<&Job> = state
+            .current
+            .iter()
+            .map(|c| &c.job)
+            .chain(state.queue.iter())
+            .chain(state.delayed.iter().map(|d| &d.job))
+            .collect();
         if let Ok(bytes) = serde_json::to_vec(&jobs) {
             let tmp = self.queue_file.with_extension("json.tmp");
             if std::fs::write(&tmp, bytes).is_ok() {
@@ -236,6 +279,9 @@ impl Uploads {
         {
             let mut state = self.state.lock().unwrap();
             let job = Job { game: game.into(), path: path.clone() };
+            // Asked for again by hand: no need to wait for the automatic retry.
+            state.delayed.retain(|d| d.job != job);
+            state.rounds.retain(|(j, _)| *j != job);
             let busy = state.queue.contains(&job) || state.current.as_ref().is_some_and(|c| c.job == job);
             if busy {
                 return;
@@ -269,12 +315,61 @@ impl Uploads {
         self.enqueue(game, path.to_string());
     }
 
+    /// Queue every failed transfer again. Returns how many.
+    pub fn retry_failed(&self) -> usize {
+        let failed: Vec<(String, String)> = self
+            .state
+            .lock()
+            .unwrap()
+            .statuses
+            .iter()
+            .filter(|s| s.state == UploadState::Failed)
+            .map(|s| (s.game.clone(), s.path.clone()))
+            .collect();
+        for (game, path) in &failed {
+            self.enqueue(game, path.clone());
+        }
+        failed.len()
+    }
+
+    /// Move failed jobs whose wait is over back into the queue.
+    fn requeue_due(&self) {
+        let due: Vec<Delayed> = {
+            let mut state = self.state.lock().unwrap();
+            let now = Instant::now();
+            let (due, waiting): (Vec<Delayed>, Vec<Delayed>) = std::mem::take(&mut state.delayed).into_iter().partition(|d| d.due <= now);
+            state.delayed = waiting;
+            for d in &due {
+                state.queue.push_back(d.job.clone());
+                state.rounds.push((d.job.clone(), d.rounds));
+            }
+            due
+        };
+        for d in due {
+            log::info!("trying {} {}/{} again", self.direction.noun(), d.job.game, d.job.path);
+            self.publish(self.blank(&d.job.game, &d.job.path, UploadState::Queued));
+        }
+    }
+
+    /// After a failure: wait and try again later, unless the rounds are used up.
+    /// Returns when it will run again.
+    fn retry_later(&self, job: &Job) -> Option<DateTime<Utc>> {
+        let mut state = self.state.lock().unwrap();
+        let used = state.rounds.iter().position(|(j, _)| j == job).map_or(0, |i| state.rounds.remove(i).1);
+        let wait = *LATER_DELAYS.get(used)?;
+        state.delayed.push(Delayed { job: job.clone(), due: Instant::now() + wait, rounds: used + 1 });
+        self.persist(&state);
+        Some(Utc::now() + chrono::Duration::from_std(wait).unwrap_or_default())
+    }
+
     /// Stop one upload: removed from the queue, or aborted if running.
     pub fn stop(&self, game: &str, path: &str) {
         let removed = {
             let mut state = self.state.lock().unwrap();
-            let before = state.queue.len();
+            let before = state.queue.len() + state.delayed.len();
             state.queue.retain(|j| !(j.game == game && j.path == path));
+            state.delayed.retain(|d| !(d.job.game == game && d.job.path == path));
+            state.rounds.retain(|(j, _)| !(j.game == game && j.path == path));
             if let Some(current) = &state.current
                 && current.job.game == game
                 && current.job.path == path
@@ -282,7 +377,7 @@ impl Uploads {
                 current.cancel.store(true, Ordering::Relaxed);
             }
             self.persist(&state);
-            before != state.queue.len()
+            before != state.queue.len() + state.delayed.len()
         };
         if removed {
             self.publish(self.blank(game, path, UploadState::Stopped));
@@ -344,12 +439,15 @@ impl Uploads {
     /// Does this game have uploads that still need its local files?
     pub fn is_pending(&self, game: &str) -> bool {
         let state = self.state.lock().unwrap();
-        state.queue.iter().any(|j| j.game == game) || state.current.as_ref().is_some_and(|c| c.job.game == game)
+        state.queue.iter().any(|j| j.game == game)
+            || state.delayed.iter().any(|d| d.job.game == game)
+            || state.current.as_ref().is_some_and(|c| c.job.game == game)
     }
 
     /// Wait for the next job while the queue isn't paused.
     async fn next_job(&self) -> (Job, Arc<AtomicBool>) {
         loop {
+            self.requeue_due();
             if !self.bandwidth.is_paused() {
                 let mut state = self.state.lock().unwrap();
                 if let Some(job) = state.queue.pop_front() {
@@ -374,10 +472,16 @@ async fn worker(uploads: Arc<Uploads>) {
     loop {
         let (job, cancel) = uploads.next_job().await;
         let mut attempt = 0;
+        let mut give_up = false;
         let outcome = loop {
             match run_job(&uploads, &job, &cancel).await {
                 Ok(()) => break None,
                 Err(e) if control::is_cancelled(&e) => break Some((UploadState::Stopped, None)),
+                Err(e) if is_permanent(&e) => {
+                    give_up = true;
+                    log::warn!("{} {}/{} failed: {e:#}", uploads.direction.noun(), job.game, job.path);
+                    break Some((UploadState::Failed, Some(format!("{e:#}"))));
+                }
                 Err(e) if attempt < RETRY_DELAYS.len() => {
                     log::warn!("{} {}/{} failed (will retry): {e:#}", uploads.direction.noun(), job.game, job.path);
                     let mut s = uploads.blank(&job.game, &job.path, UploadState::Queued);
@@ -398,10 +502,18 @@ async fn worker(uploads: Arc<Uploads>) {
                 }
             }
         };
+        let retry_at = match &outcome {
+            Some((UploadState::Failed, _)) if !give_up => uploads.retry_later(&job),
+            _ => {
+                uploads.state.lock().unwrap().rounds.retain(|(j, _)| *j != job);
+                None
+            }
+        };
         uploads.finish_current();
         if let Some((state, error)) = outcome {
             let mut s = uploads.blank(&job.game, &job.path, state);
             s.error = error;
+            s.retry_at = retry_at;
             uploads.publish(s);
         }
     }
@@ -412,19 +524,22 @@ async fn run_job(uploads: &Arc<Uploads>, job: &Job, cancel: &Arc<AtomicBool>) ->
     let root = config.recordings_dir.clone();
     let local: PathBuf = root.join(&job.game).join(job.path.replace('/', std::path::MAIN_SEPARATOR_STR));
     match uploads.direction {
-        Direction::Upload if !local.is_file() => anyhow::bail!("{} no longer exists locally", job.path),
+        Direction::Upload if !local.is_file() => return Err(permanent(format!("{} no longer exists locally", job.path))),
         Direction::Upload => {}
         Direction::Download => {
-            let record: GameRecord = serde_json::from_slice(&std::fs::read(root.join(&job.game).join(RECORD_FILE))?)?;
+            let record: GameRecord = std::fs::read(root.join(&job.game).join(RECORD_FILE))
+                .ok()
+                .and_then(|b| serde_json::from_slice(&b).ok())
+                .ok_or_else(|| permanent("the game is no longer on this PC"))?;
             if !record.uploaded.iter().any(|u| u.path == job.path) {
-                anyhow::bail!("this file is not in the cloud");
+                return Err(permanent("this file is not in the cloud"));
             }
             if local.is_file() {
-                anyhow::bail!("the file is already on this PC");
+                return Err(permanent("the file is already on this PC"));
             }
         }
     }
-    let target = CloudTarget::from_settings(&config.cloud)?;
+    let target = CloudTarget::from_settings(&config.cloud).map_err(|e| permanent(format!("{e:#}")))?;
 
     let progress_state = Arc::new(Mutex::new((Instant::now() - PROGRESS_EVERY, 0u64, 0u64, Hold::None)));
     let publish_progress = {
@@ -505,6 +620,7 @@ async fn run_job(uploads: &Arc<Uploads>, job: &Job, cancel: &Arc<AtomicBool>) ->
                 clips::update_record(&record_root, &game, |r| {
                     if r.video_file.as_deref() == Some(path.as_str()) {
                         r.video_removed = false;
+                        r.downloaded_at = Some(Utc::now());
                     }
                     Ok(())
                 })

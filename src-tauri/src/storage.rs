@@ -28,6 +28,10 @@ struct Entry {
     video_bytes: u64,
 }
 
+/// A recording downloaded back from the cloud is kept this long, even if it is
+/// the oldest one when the storage limit is reached.
+pub const KEEP_DOWNLOADED_DAYS: i64 = 7;
+
 pub fn is_game_dir(name: &str) -> bool {
     !name.is_empty() && name.chars().all(|c| c.is_ascii_digit() || c == '-' || c == '_')
 }
@@ -126,7 +130,7 @@ pub fn enforce_cap(root: &Path, cap_bytes: Option<u64>, keep: &dyn Fn(&str) -> b
     let entries = load_entries(root)
         .into_iter()
         .map(|e| {
-            let protected = e.record.favorite || keep(&e.record.id);
+            let protected = e.record.favorite || e.record.recently_downloaded() || keep(&e.record.id);
             (e.record.id, e.record.started_at, e.video_bytes, protected)
         })
         .collect();

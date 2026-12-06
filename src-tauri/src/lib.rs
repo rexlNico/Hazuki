@@ -13,6 +13,7 @@ mod live;
 mod media_server;
 mod montage;
 mod obs_recorder;
+mod patch;
 mod rank;
 mod recorder;
 mod session;
@@ -133,6 +134,9 @@ struct GameDetail {
     audio_tracks: Vec<String>,
     /// Clips that are only in the cloud (file not on this PC).
     missing_clips: Vec<String>,
+    /// The same numbers as on the stats page (for the summary image).
+    stats: stats::GameStats,
+    teams: Option<stats::Teams>,
 }
 
 /// Clip files of a record that aren't on this PC.
@@ -275,6 +279,36 @@ async fn list_clips(root: State<'_, RecordingsRoot>) -> Result<Vec<ClipGroup>, S
     .await
 }
 
+/// Save a game summary image (PNG made by the page) to `Pictures\Hazuki`
+/// and show it in Explorer. Returns the file path.
+#[tauri::command]
+fn save_image(name: String, bytes: Vec<u8>) -> Result<String, String> {
+    const PNG: &[u8] = &[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+    if !bytes.starts_with(PNG) || bytes.len() > 20_000_000 {
+        return Err("not a PNG image".into());
+    }
+    let dir = dirs::picture_dir()
+        .or_else(dirs::home_dir)
+        .ok_or("no Pictures folder")?
+        .join("Hazuki");
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let stem: String = name
+        .chars()
+        .map(|c| if c.is_alphanumeric() || matches!(c, ' ' | '-' | '_') { c } else { '-' })
+        .take(80)
+        .collect();
+    let stem = if stem.trim().is_empty() { "Hazuki".to_string() } else { stem.trim().to_string() };
+    let mut path = dir.join(format!("{stem}.png"));
+    let mut n = 2;
+    while path.exists() {
+        path = dir.join(format!("{stem} ({n}).png"));
+        n += 1;
+    }
+    std::fs::write(&path, bytes).map_err(|e| e.to_string())?;
+    let _ = tauri_plugin_opener::reveal_item_in_dir(&path);
+    Ok(path.display().to_string())
+}
+
 /// Numbers of every saved game for the stats page, newest first.
 #[tauri::command]
 async fn game_stats(root: State<'_, RecordingsRoot>) -> Result<Vec<stats::GameStats>, String> {
@@ -302,6 +336,8 @@ async fn get_game(
             clips_dir: clips::clips_dir(&root, &record.id).display().to_string(),
             audio_tracks: clips::audio_tracks(ffmpeg.as_deref(), &root, &record),
             missing_clips: missing_clips(&root, &record),
+            stats: stats::GameStats::new(&record),
+            teams: stats::teams(&record),
             record,
         })
     })
@@ -534,6 +570,11 @@ fn uploads_clear_finished(uploads: State<'_, Arc<uploads::Uploads>>) {
     uploads.clear_finished();
 }
 
+#[tauri::command]
+fn uploads_retry_failed(uploads: State<'_, Arc<uploads::Uploads>>) -> usize {
+    uploads.retry_failed()
+}
+
 /// Delete files from cloud storage. `paths` are relative to the game folder
 /// (`video.mp4`, `game.json`, `clips/<file>`); empty = the whole game folder.
 #[tauri::command]
@@ -608,6 +649,11 @@ fn downloads_set_paused(downloads: State<'_, uploads::Downloads>, paused: bool) 
 #[tauri::command]
 fn downloads_clear_finished(downloads: State<'_, uploads::Downloads>) {
     downloads.0.clear_finished();
+}
+
+#[tauri::command]
+fn downloads_retry_failed(downloads: State<'_, uploads::Downloads>) -> usize {
+    downloads.0.retry_failed()
 }
 
 /// Store the app password / secret key in the Windows Credential Manager.
@@ -945,6 +991,7 @@ pub fn run() {
             )));
 
             update_check::spawn(app.handle().clone(), store.clone());
+            patch::spawn(app.handle().clone(), store.clone());
             if let Some(ffmpeg) = &ffmpeg {
                 shrink::spawn(app.handle().clone(), store.clone(), ffmpeg.clone());
             }
@@ -1010,13 +1057,16 @@ pub fn run() {
             upload_retry,
             uploads_set_paused,
             uploads_clear_finished,
+            uploads_retry_failed,
             delete_cloud,
             download_cloud,
+            save_image,
             download_statuses,
             download_queue,
             download_stop,
             downloads_set_paused,
             downloads_clear_finished,
+            downloads_retry_failed,
             set_cloud_secret,
             has_cloud_secret,
             test_cloud,

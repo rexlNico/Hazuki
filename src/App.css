@@ -975,6 +975,24 @@ select {
   background: var(--surface-2);
 }
 
+.matchup-row.selected {
+  background: var(--surface-2);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+
+.duo-list {
+  list-style: none;
+  padding: 0;
+  gap: 2px;
+}
+
+.duo-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 /* Transfers page */
 
 .transfer-section + .transfer-section {
@@ -1659,6 +1677,35 @@ select {
   border-top: 0;
 }
 
+.session-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 14px 12px 6px 36px;
+  border-top: 1px solid var(--border);
+}
+
+.session-head + .game-item {
+  border-top-style: dashed;
+}
+
+.session-title {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  flex: 1;
+  min-width: 0;
+}
+
+.session-record {
+  font-size: 13px;
+}
+
+.pill.bad {
+  color: var(--loss);
+  border-color: var(--loss);
+}
+
 .star {
   width: 36px;
   flex: none;
@@ -2248,6 +2295,24 @@ button.cloud-btn:hover {
 .limit {
   color: var(--muted);
   gap: 6px;
+}
+
+.modal.summary-dialog {
+  width: min(880px, calc(100vw - 32px));
+}
+
+.summary-preview {
+  display: block;
+  width: 100%;
+  height: auto;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+}
+
+.clip-search {
+  flex: 1 1 160px;
+  min-width: 140px;
+  padding: 5px 10px;
 }
 
 .limit-input {

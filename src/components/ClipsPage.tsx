@@ -41,6 +41,17 @@ const KIND_FILTERS: [KindFilter, string][] = [
   ["manual", "Edited"],
 ];
 
+type SortOrder = "newest" | "oldest" | "longest" | "shortest";
+const SORTS: [SortOrder, string][] = [
+  ["newest", "Newest games"],
+  ["oldest", "Oldest games"],
+  ["longest", "Longest clips"],
+  ["shortest", "Shortest clips"],
+];
+type ResultFilter = "all" | "Win" | "Lose";
+
+const clipLength = (c: Clip) => c.end - c.start;
+
 const KIND_NAME: Record<ClipKind, string> = { auto: "Highlight", hotkey: "Hotkey", manual: "Edited" };
 const AUTOPLAY_KEY = "hazuki.clips.autoplay";
 const COLLAPSED_KEY = "hazuki.clips.collapsed";
@@ -76,6 +87,9 @@ export default function ClipsPage({ onOpenGame }: { onOpenGame: (id: string) => 
   const [groups, setGroups] = useState<ClipGroup[] | null>(null);
   const [kind, setKind] = useState<KindFilter>("all");
   const [champion, setChampion] = useState("all");
+  const [search, setSearch] = useState("");
+  const [sort, setSort] = useState<SortOrder>("newest");
+  const [result, setResult] = useState<ResultFilter>("all");
   const [playing, setPlaying] = useState<string | null>(null);
   const [autoplay, setAutoplay] = useState(loadAutoplay);
   const [error, setError] = useState<string | null>(null);
@@ -119,18 +133,36 @@ export default function ClipsPage({ onOpenGame }: { onOpenGame: (id: string) => 
     [groups],
   );
 
-  /** Groups after filtering, clips in game order. */
-  const shown = useMemo(
-    () =>
-      (groups ?? [])
-        .filter((g) => champion === "all" || g.game.champion === champion)
-        .map((g) => ({
-          ...g,
-          clips: g.clips.filter((c) => kind === "all" || c.kind === kind).sort((a, b) => a.start - b.start),
-        }))
-        .filter((g) => g.clips.length > 0),
-    [groups, champion, kind],
-  );
+  /** Groups after filtering and sorting (clips in game order unless sorted by length). */
+  const shown = useMemo(() => {
+    const words = search.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    const byLength = sort === "longest" || sort === "shortest";
+    const dir = sort === "shortest" ? 1 : -1;
+    const list = (groups ?? [])
+      .filter((g) => champion === "all" || g.game.champion === champion)
+      .filter((g) => result === "all" || g.game.result === result)
+      .map((g) => {
+        const gameText = [g.game.champion, queueName(g.game.queueId), g.game.result === "Win" ? "win" : g.game.result === "Lose" ? "loss" : ""]
+          .join(" ")
+          .toLowerCase();
+        const clips = g.clips
+          .filter((c) => kind === "all" || c.kind === kind)
+          .filter((c) => {
+            const text = `${gameText} ${c.label} ${KIND_NAME[c.kind]}`.toLowerCase();
+            return words.every((w) => text.includes(w));
+          })
+          .sort(byLength ? (a, b) => dir * (clipLength(a) - clipLength(b)) : (a, b) => a.start - b.start);
+        return { ...g, clips };
+      })
+      .filter((g) => g.clips.length > 0);
+    if (byLength) {
+      // Game with the longest (or shortest) clip first.
+      list.sort((a, b) => dir * (clipLength(a.clips[0]) - clipLength(b.clips[0])));
+    } else if (sort === "oldest") {
+      list.reverse();
+    }
+    return list;
+  }, [groups, champion, kind, search, sort, result]);
 
   const items: Item[] = useMemo(() => shown.flatMap((group) => group.clips.map((clip) => ({ group, clip }))), [shown]);
   const playable = useMemo(() => items.filter((i) => !i.group.missing.includes(i.clip.file)), [items]);
@@ -436,6 +468,26 @@ export default function ClipsPage({ onOpenGame }: { onOpenGame: (id: string) => 
           </div>
         )}
         <div className="filters">
+          <input
+            type="search"
+            className="input clip-search"
+            placeholder="Search clips…"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            aria-label="Search clips"
+          />
+          <select value={sort} onChange={(e) => setSort(e.target.value as SortOrder)} aria-label="Sort">
+            {SORTS.map(([v, label]) => (
+              <option key={v} value={v}>
+                {label}
+              </option>
+            ))}
+          </select>
+          <select value={result} onChange={(e) => setResult(e.target.value as ResultFilter)} aria-label="Result">
+            <option value="all">Wins & losses</option>
+            <option value="Win">Wins</option>
+            <option value="Lose">Losses</option>
+          </select>
           <select value={kind} onChange={(e) => setKind(e.target.value as KindFilter)}>
             {KIND_FILTERS.map(([v, label]) => (
               <option key={v} value={v}>

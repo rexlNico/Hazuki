@@ -48,6 +48,7 @@ fn candidates(root: &Path, days: u32) -> Vec<GameRecord> {
         .filter(|r| {
             !r.video_shrunk
                 && !r.favorite
+                && !r.recently_downloaded()
                 && r.started_at < cutoff
                 && r.video_file.as_ref().is_some_and(|v| r.dir(root).join(v).is_file())
         })

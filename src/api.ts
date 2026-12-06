@@ -40,7 +40,7 @@ export interface GameSummary {
   notes: string;
   markerCount: number;
   /** Both teams' champions, in lane order (top → support). */
-  teams: { ally: string[]; enemy: string[] } | null;
+  teams: Teams | null;
   /** TOP | JUNGLE | MIDDLE | BOTTOM | UTILITY */
   position: string | null;
 }
@@ -149,6 +149,16 @@ export interface GameRecord {
   markers?: Marker[];
   /** Re-encoded smaller by the storage settings. */
   videoShrunk?: boolean;
+  /** Downloaded back from the cloud at (ISO); kept out of storage cleanup for a week. */
+  downloadedAt?: string | null;
+  /** Client version, e.g. "16.23.841.8428". */
+  gameVersion?: string | null;
+}
+
+/** Both teams' champions, in lane order (top → support). */
+export interface Teams {
+  ally: string[];
+  enemy: string[];
 }
 
 /** A note at a moment of the recording. */
@@ -170,6 +180,9 @@ export interface GameDetail {
   audioTracks: string[];
   /** Clip files only in the cloud (not on this PC). */
   missingClips: string[];
+  /** The same numbers as on the stats page. */
+  stats: GameStats;
+  teams: Teams | null;
 }
 
 export interface GameStats {
@@ -200,6 +213,10 @@ export interface GameStats {
   killedBy: string[];
   /** Every champion on the enemy team. */
   enemies: string[];
+  /** "16.23" once known (read from the client's match history). */
+  patch?: string | null;
+  /** Other players on your team (Riot ID). */
+  allies?: { name: string; champion: string | null }[];
 }
 
 export interface RankEntry {
@@ -298,6 +315,8 @@ export interface UploadStatus {
   error: string | null;
   /** Why a paused upload waits. */
   hold: "user" | "game" | null;
+  /** A failed transfer is tried again on its own at this time (ISO). */
+  retryAt?: string | null;
 }
 
 export interface QueueView {
@@ -434,6 +453,7 @@ export const transfers = {
     retry: uploadRetry,
     setPaused: setUploadsPaused,
     clearFinished: clearFinishedUploads,
+    retryFailed: () => invoke<number>("uploads_retry_failed"),
     event: "hazuki://upload",
   },
   download: {
@@ -443,6 +463,7 @@ export const transfers = {
     retry: downloadCloud,
     setPaused: (paused: boolean) => invoke<void>("downloads_set_paused", { paused }),
     clearFinished: () => invoke<void>("downloads_clear_finished"),
+    retryFailed: () => invoke<number>("downloads_retry_failed"),
     event: "hazuki://download",
   },
 } as const;
@@ -532,6 +553,8 @@ export const shareClip = (id: string, file: string, maxMb: number) =>
   invoke<string>("share_clip", { id, file, maxMb });
 export const copyClip = (id: string, file: string) => invoke<void>("copy_clip", { id, file });
 export const gameStats = () => invoke<GameStats[]>("game_stats");
+/** Save a PNG to Pictures\Hazuki (and show it); returns the path. */
+export const saveImage = (name: string, bytes: number[]) => invoke<string>("save_image", { name, bytes });
 export const openLogFolder = () => invoke<void>("open_log_folder");
 /** Writes a report file, reveals it and opens a GitHub issue. Returns the file path. */
 export const reportProblem = () => invoke<string>("report_problem");

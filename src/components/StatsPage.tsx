@@ -61,6 +61,17 @@ const MIN_COMPARE = 5;
 const MIN_MATCHUP_GAMES = 3;
 /** Rows per list in the enemies card. */
 const ENEMY_ROWS = 6;
+/** Games together before a teammate counts as someone you play with. */
+const MIN_DUO_GAMES = 3;
+const DUO_ROWS = 6;
+
+/** "16.9" < "16.23": compare patches as numbers, newest first. */
+function comparePatch(a: string, b: string) {
+  const [am, an] = a.split(".").map(Number);
+  const [bm, bn] = b.split(".").map(Number);
+  return bm - am || bn - an;
+}
+const seasonOf = (g: GameStats) => String(new Date(g.startedAt).getFullYear());
 
 type EnemyView = "deaths" | "best" | "worst";
 
@@ -216,6 +227,9 @@ export default function StatsPage({ onOpenGame }: { onOpenGame: (id: string) => 
   const [role, setRole] = useState("all");
   const [opponent, setOpponent] = useState("all");
   const [length, setLength] = useState("all");
+  const [patch, setPatch] = useState("all");
+  const [season, setSeason] = useState("all");
+  const [duo, setDuo] = useState("all");
   const [rankQueue, setRankQueue] = useState<string | null>(null);
   const [group, setGroup] = useState<Group>("champion");
   const [sort, setSort] = useState<SortKey>("games");
@@ -279,10 +293,20 @@ export default function StatsPage({ onOpenGame }: { onOpenGame: (id: string) => 
         (role === "all" || (g.position ?? "") === role) &&
         (opponent === "all" || (g.opponent ?? "") === opponent) &&
         (length === "all" || lengthKey(g) === length) &&
+        (patch === "all" || (g.patch ?? "") === patch) &&
+        (season === "all" || seasonOf(g) === season) &&
+        (duo === "all" || (g.allies ?? []).some((a) => a.name === duo)) &&
         (days == null || now - Date.parse(g.startedAt) <= days * 86_400_000),
     );
     return period === "last20" ? list.slice(0, 20) : list;
-  }, [played, mode, queue, period, champion, role, opponent, length]);
+  }, [played, mode, queue, period, champion, role, opponent, length, patch, season, duo]);
+
+  /** Patches seen, newest first. */
+  const patches = useMemo(() => {
+    const list = new Set(played.map((g) => g.patch).filter((p): p is string => !!p));
+    if (patch !== "all" && patch) list.add(patch);
+    return [...list].sort(comparePatch);
+  }, [played, patch]);
 
   const roles = useMemo(
     () => ROLE_ORDER.filter((r) => r === role || played.some((g) => g.position === r)),
@@ -329,6 +353,10 @@ export default function StatsPage({ onOpenGame }: { onOpenGame: (id: string) => 
         return String(g.queueId);
       case "length":
         return lengthKey(g);
+      case "patch":
+        return g.patch ?? "";
+      case "season":
+        return seasonOf(g);
     }
   };
   const groupLabel = (key: string) => {
@@ -343,6 +371,10 @@ export default function StatsPage({ onOpenGame }: { onOpenGame: (id: string) => 
         return queueName(key === "null" ? null : Number(key));
       case "length":
         return lengthName(key);
+      case "patch":
+        return key ? `Patch ${key}` : "Patch not known yet";
+      case "season":
+        return `Season ${key}`;
       default:
         return key;
     }
@@ -376,6 +408,9 @@ export default function StatsPage({ onOpenGame }: { onOpenGame: (id: string) => 
     // Length buckets read best shortest → longest.
     if (sort === "name" && group === "length")
       return list.sort((a, b) => (a[0] === "" ? 99 : Number(a[0])) - (b[0] === "" ? 99 : Number(b[0])));
+    // Patches and seasons read best newest first, unknown last.
+    if (sort === "name" && (group === "patch" || group === "season"))
+      return list.sort((a, b) => (!a[0] ? 1 : !b[0] ? -1 : group === "patch" ? comparePatch(a[0], b[0]) : Number(b[0]) - Number(a[0])));
     if (sort === "name") return list.sort((a, b) => groupLabel(a[0]).localeCompare(groupLabel(b[0])));
     return list.sort((a, b) => value(b[1]) - value(a[1]) || b[1].games - a[1].games);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -553,6 +588,33 @@ export default function StatsPage({ onOpenGame }: { onOpenGame: (id: string) => 
     return { killers, best, worst, totalDeaths, hasData: faced.size > 0 || deaths.size > 0 };
   }, [games]);
 
+  /** Teammates you played with several times (duo partners, friends). */
+  const partners = useMemo(() => {
+    const map = new Map<string, { games: number; decided: number; wins: number; champions: Map<string, number> }>();
+    for (const g of games) {
+      for (const a of g.allies ?? []) {
+        const e = map.get(a.name) ?? { games: 0, decided: 0, wins: 0, champions: new Map() };
+        e.games++;
+        if (g.result === "Win" || g.result === "Lose") {
+          e.decided++;
+          if (g.result === "Win") e.wins++;
+        }
+        if (a.champion) e.champions.set(a.champion, (e.champions.get(a.champion) ?? 0) + 1);
+        map.set(a.name, e);
+      }
+    }
+    return [...map.entries()]
+      .filter(([name, e]) => e.games >= MIN_DUO_GAMES || name === duo)
+      .map(([name, e]) => ({
+        name,
+        ...e,
+        wr: e.decided ? e.wins / e.decided : null,
+        main: [...e.champions.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] ?? null,
+      }))
+      .sort((a, b) => b.games - a.games || (b.wr ?? 0) - (a.wr ?? 0))
+      .slice(0, DUO_ROWS);
+  }, [games, duo]);
+
   const form = games.slice(0, FORM_GAMES).reverse();
   const filtered =
     mode !== "all" ||
@@ -561,7 +623,10 @@ export default function StatsPage({ onOpenGame }: { onOpenGame: (id: string) => 
     period !== "all" ||
     role !== "all" ||
     opponent !== "all" ||
-    length !== "all";
+    length !== "all" ||
+    patch !== "all" ||
+    season !== "all" ||
+    duo !== "all";
 
   if (error) return <main className="app"><p className="error">{error}</p></main>;
   if (!all) return <main className="app"><p className="muted">Loading…</p></main>;
@@ -588,6 +653,8 @@ export default function StatsPage({ onOpenGame }: { onOpenGame: (id: string) => 
     mode: [mode, setMode],
     queue: [queue, setQueue],
     length: [length, setLength],
+    patch: [patch, setPatch],
+    season: [season, setSeason],
   };
   const selectRow = (key: string) => {
     const [value, set] = filterOf[group];
@@ -651,6 +718,26 @@ export default function StatsPage({ onOpenGame }: { onOpenGame: (id: string) => 
             ))}
           </select>
         )}
+        {patches.length > 0 && (
+          <select value={patch} onChange={(e) => setPatch(e.target.value)} aria-label="Patch">
+            <option value="all">All patches</option>
+            {patches.map((p) => (
+              <option key={p} value={p}>
+                Patch {p}
+              </option>
+            ))}
+          </select>
+        )}
+        {season !== "all" && (
+          <button className="btn ghost small filter-chip" title="Remove this filter" onClick={() => setSeason("all")}>
+            Season {season} ×
+          </button>
+        )}
+        {duo !== "all" && (
+          <button className="btn ghost small filter-chip" title="Remove this filter" onClick={() => setDuo("all")}>
+            with {duo.split("#")[0]} ×
+          </button>
+        )}
         {opponent !== "all" && (
           <button className="btn ghost small filter-chip" title="Remove this filter" onClick={() => setOpponent("all")}>
             <ChampionIcon name={opponent || null} size={18} /> {opponent ? `vs ${opponent}` : "No lane opponent"} ×
@@ -672,6 +759,9 @@ export default function StatsPage({ onOpenGame }: { onOpenGame: (id: string) => 
               setRole("all");
               setOpponent("all");
               setLength("all");
+              setPatch("all");
+              setSeason("all");
+              setDuo("all");
             }}
           >
             Clear filters
@@ -966,6 +1056,35 @@ export default function StatsPage({ onOpenGame }: { onOpenGame: (id: string) => 
                       : "Any champion on the enemy team, not only your lane opponent"}
                     {champion !== "all" ? ` · playing ${champion}` : ""}
                   </p>
+                </section>
+              )}
+              {partners.length > 0 && (
+                <section className="card">
+                  <div className="chart-head">
+                    <h2>Played with</h2>
+                    <span className="muted small">{MIN_DUO_GAMES}+ games on your team</span>
+                  </div>
+                  <ul className="matchups duo-list">
+                    {partners.map((p) => (
+                      <li key={p.name}>
+                        <button
+                          className={`matchup-row ${duo === p.name ? "selected" : ""}`}
+                          title={duo === p.name ? "Remove this filter" : `Only games with ${p.name}`}
+                          onClick={() => setDuo(duo === p.name ? "all" : p.name)}
+                        >
+                          <ChampionIcon name={p.main} size={24} />
+                          <span className="duo-name">
+                            {p.name.split("#")[0]}
+                            <span className="muted small">#{p.name.split("#")[1] ?? ""}</span>
+                          </span>
+                          <span className={`num ${p.wr == null ? "muted" : p.wr >= 0.5 ? "win-text" : "loss-text"}`}>{pct(p.wr)}</span>
+                          <span className="muted small num">
+                            {p.wins}W {p.decided - p.wins}L
+                          </span>
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
                 </section>
               )}
               {(matchups.best.length > 0 || matchups.worst.length > 0) && (

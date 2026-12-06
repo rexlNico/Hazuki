@@ -86,6 +86,21 @@ pub struct GameRecord {
     /// Notes at a moment in the recording (also set with the marker hotkey).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub markers: Vec<Marker>,
+    /// The recording was downloaded back from the cloud at this time; storage
+    /// cleanup leaves it alone for a while afterwards.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub downloaded_at: Option<DateTime<Utc>>,
+    /// Client version the game was played on (`16.23.712.1234`), from match history.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub game_version: Option<String>,
+}
+
+impl GameRecord {
+    /// Downloaded from the cloud recently enough to be kept out of storage cleanup.
+    pub fn recently_downloaded(&self) -> bool {
+        self.downloaded_at
+            .is_some_and(|at| Utc::now() - at < chrono::Duration::days(crate::storage::KEEP_DOWNLOADED_DAYS))
+    }
 }
 
 /// A note at a moment of the recording.
@@ -134,6 +149,8 @@ impl GameRecord {
             video_shrunk: false,
             notes: String::new(),
             markers: Vec::new(),
+            downloaded_at: None,
+            game_version: None,
         }
     }
 
