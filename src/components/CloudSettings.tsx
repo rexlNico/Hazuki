@@ -189,7 +189,7 @@ export default function CloudSettings({ draft, update }: { draft: Settings; upda
                 className="input num"
                 type="number"
                 min={0}
-                step={1}
+                step={0.5}
                 value={cloud.maxUploadMbps}
                 onChange={(e) => set((c) => ({ ...c, maxUploadMbps: Math.max(0, Number(e.target.value) || 0) }))}
               />
@@ -203,7 +203,7 @@ export default function CloudSettings({ draft, update }: { draft: Settings; upda
                 className="input num"
                 type="number"
                 min={0}
-                step={1}
+                step={0.5}
                 value={cloud.maxDownloadMbps ?? 0}
                 onChange={(e) => set((c) => ({ ...c, maxDownloadMbps: Math.max(0, Number(e.target.value) || 0) }))}
               />

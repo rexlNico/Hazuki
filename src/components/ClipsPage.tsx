@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Clapperboard, Copy, ExternalLink, FolderOpen, LoaderCircle, Send, Trash2 } from "lucide-react";
+import { ChevronDown, ChevronRight, Clapperboard, Copy, ExternalLink, FolderOpen, LoaderCircle, Send, Trash2 } from "lucide-react";
 import { ChampionIcon } from "./Icons";
 import Thumb from "./Thumb";
 import VideoPlayer from "./VideoPlayer";
@@ -43,6 +43,17 @@ const KIND_FILTERS: [KindFilter, string][] = [
 
 const KIND_NAME: Record<ClipKind, string> = { auto: "Highlight", hotkey: "Hotkey", manual: "Edited" };
 const AUTOPLAY_KEY = "hazuki.clips.autoplay";
+const COLLAPSED_KEY = "hazuki.clips.collapsed";
+
+/** Groups (game ids, or "montages") the user folded away. */
+function loadCollapsed(): Set<string> {
+  try {
+    const v = JSON.parse(localStorage.getItem(COLLAPSED_KEY) ?? "[]");
+    return new Set(Array.isArray(v) ? v.filter((x) => typeof x === "string") : []);
+  } catch {
+    return new Set();
+  }
+}
 
 /** A clip together with the game it belongs to. */
 interface Item {
@@ -78,6 +89,7 @@ export default function ClipsPage({ onOpenGame }: { onOpenGame: (id: string) => 
   const [title, setTitle] = useState("");
   const [fade, setFade] = useState(true);
   const [making, setMaking] = useState(false);
+  const [collapsed, setCollapsed] = useState(loadCollapsed);
   const video = useRef<HTMLVideoElement>(null);
   const cloudEnabled = useCloudEnabled();
   const uploads = useUploads();
@@ -170,6 +182,32 @@ export default function ClipsPage({ onOpenGame }: { onOpenGame: (id: string) => 
     v.addEventListener("ended", next);
     return () => v.removeEventListener("ended", next);
   }, [autoplay, current, playable]);
+
+  const storeCollapsed = (next: Set<string>) => {
+    setCollapsed(next);
+    try {
+      localStorage.setItem(COLLAPSED_KEY, JSON.stringify([...next]));
+    } catch {
+      /* not remembered */
+    }
+  };
+  const toggleGroup = (key: string) => {
+    const next = new Set(collapsed);
+    if (!next.delete(key)) next.add(key);
+    storeCollapsed(next);
+  };
+  const groupKeys = [...(montages.length > 0 ? ["montages"] : []), ...shown.filter((g) => g.clips.length > 1).map((g) => g.game.id)];
+  const allCollapsed = groupKeys.length > 0 && groupKeys.every((k) => collapsed.has(k));
+
+  // Autoplay into a folded game opens it, so the playing clip stays visible.
+  useEffect(() => {
+    if (current && collapsed.has(current.group.game.id)) {
+      const next = new Set(collapsed);
+      next.delete(current.group.game.id);
+      storeCollapsed(next);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [current?.group.game.id]);
 
   const toggleAutoplay = (on: boolean) => {
     setAutoplay(on);
@@ -352,6 +390,14 @@ export default function ClipsPage({ onOpenGame }: { onOpenGame: (id: string) => 
             <span className="muted small">
               {items.length} of {total}
             </span>
+            {groupKeys.length > 1 && (
+              <button
+                className="btn ghost small"
+                onClick={() => storeCollapsed(allCollapsed ? new Set() : new Set([...collapsed, ...groupKeys]))}
+              >
+                {allCollapsed ? "Expand all" : "Collapse all"}
+              </button>
+            )}
             {!picking && playable.length >= 2 && (
               <button className="btn ghost small" onClick={() => setPicking(true)}>
                 <Clapperboard size={14} /> Make montage
@@ -421,13 +467,21 @@ export default function ClipsPage({ onOpenGame }: { onOpenGame: (id: string) => 
           <ul className="clips-groups">
             {montages.length > 0 && !picking && (
               <li className="clips-group">
-                <div className="clips-group-head static">
-                  <Clapperboard size={20} className="montage-icon" />
-                  <span className="game-main">
-                    <strong>Montages</strong>
-                  </span>
-                  <span className="muted small num">{montages.length}</span>
+                <div className="clips-group-head">
+                  <button
+                    className="clips-group-toggle"
+                    aria-expanded={!collapsed.has("montages")}
+                    onClick={() => toggleGroup("montages")}
+                  >
+                    {collapsed.has("montages") ? <ChevronRight size={16} /> : <ChevronDown size={16} />}
+                    <Clapperboard size={20} className="montage-icon" />
+                    <span className="game-main">
+                      <strong>Montages</strong>
+                    </span>
+                    <span className="muted small num">{montages.length}</span>
+                  </button>
                 </div>
+                {!collapsed.has("montages") && (
                 <ul className="clip-list">
                   {montages.map((m) => (
                     <li key={m.file} className={playing === `m:${m.file}` ? "active" : ""}>
@@ -461,6 +515,7 @@ export default function ClipsPage({ onOpenGame }: { onOpenGame: (id: string) => 
                     </li>
                   ))}
                 </ul>
+                )}
               </li>
             )}
             {shown.map((g) =>
@@ -470,16 +525,29 @@ export default function ClipsPage({ onOpenGame }: { onOpenGame: (id: string) => 
                 </li>
               ) : (
                 <li key={g.game.id} className="clips-group">
-                  <button className="clips-group-head" onClick={() => onOpenGame(g.game.id)} title="Open game">
-                    <ResultBar game={g.game} />
-                    <ChampionIcon name={g.game.champion} size={32} />
-                    <span className="game-main">
-                      <strong>{g.game.champion ?? "Unknown"}</strong>
-                      <span className="muted small">{gameLine(g.game)}</span>
-                    </span>
-                    <span className="muted small num">{g.clips.length} clips</span>
-                  </button>
-                  <ul className="clip-list">{g.clips.flatMap((clip) => row({ group: g, clip }, false))}</ul>
+                  <div className="clips-group-head">
+                    <button
+                      className="clips-group-toggle"
+                      aria-expanded={!collapsed.has(g.game.id)}
+                      title={collapsed.has(g.game.id) ? "Show clips" : "Hide clips"}
+                      onClick={() => toggleGroup(g.game.id)}
+                    >
+                      {collapsed.has(g.game.id) ? <ChevronRight size={16} /> : <ChevronDown size={16} />}
+                      <ResultBar game={g.game} />
+                      <ChampionIcon name={g.game.champion} size={32} />
+                      <span className="game-main">
+                        <strong>{g.game.champion ?? "Unknown"}</strong>
+                        <span className="muted small">{gameLine(g.game)}</span>
+                      </span>
+                      <span className="muted small num">{g.clips.length} clips</span>
+                    </button>
+                    <button className="icon-btn" title="Open game" onClick={() => onOpenGame(g.game.id)}>
+                      <ExternalLink size={15} />
+                    </button>
+                  </div>
+                  {!collapsed.has(g.game.id) && (
+                    <ul className="clip-list">{g.clips.flatMap((clip) => row({ group: g, clip }, false))}</ul>
+                  )}
                 </li>
               ),
             )}

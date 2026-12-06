@@ -130,7 +130,14 @@ function TransferSection(props: {
 
   const remainingBytes = pending.reduce((sum, i) => sum + Math.max(0, i.total - i.sent), 0);
   const totalSpeed = [...speeds.values()].reduce((a, b) => a + b, 0);
-  const limit = view?.limitMbps ? Math.round(view.limitMbps) : 0;
+  const limit = view?.limitMbps ? Math.round(view.limitMbps * 10) / 10 : 0;
+  const [draft, setDraft] = useState<string | null>(null);
+  const applyDraft = () => {
+    if (draft == null) return;
+    const mbps = Number(draft.replace(",", "."));
+    setDraft(null);
+    if (Number.isFinite(mbps) && mbps >= 0 && mbps !== limit) setLimit(Math.round(mbps * 10) / 10);
+  };
 
   return (
     <section className="card transfer-section">
@@ -149,14 +156,41 @@ function TransferSection(props: {
         <div className="player-controls">
           <label className="inline limit" title={`${meta.title.slice(0, -1)} speed limit`}>
             <Gauge size={15} />
-            <select value={limit} onChange={(e) => setLimit(Number(e.target.value))}>
-              {LIMITS.map((l) => (
-                <option key={l} value={l}>
-                  {l === 0 ? "No limit" : `${l} Mbit/s`}
-                </option>
-              ))}
-              {limit > 0 && !LIMITS.includes(limit) && <option value={limit}>{limit} Mbit/s</option>}
-            </select>
+            {draft != null ? (
+              <>
+                <input
+                  className="input num limit-input"
+                  type="number"
+                  min={0}
+                  step={0.5}
+                  autoFocus
+                  placeholder="0 = none"
+                  value={draft}
+                  onChange={(e) => setDraft(e.target.value)}
+                  onBlur={applyDraft}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") applyDraft();
+                    if (e.key === "Escape") setDraft(null);
+                  }}
+                />
+                <span className="small">Mbit/s</span>
+              </>
+            ) : (
+              <select
+                value={limit}
+                onChange={(e) =>
+                  e.target.value === "custom" ? setDraft(limit ? String(limit) : "") : setLimit(Number(e.target.value))
+                }
+              >
+                {LIMITS.map((l) => (
+                  <option key={l} value={l}>
+                    {l === 0 ? "No limit" : `${l} Mbit/s`}
+                  </option>
+                ))}
+                {limit > 0 && !LIMITS.includes(limit) && <option value={limit}>{limit} Mbit/s</option>}
+                <option value="custom">Custom…</option>
+              </select>
+            )}
           </label>
           {view?.paused ? (
             <button className="btn small" onClick={() => act(() => api.setPaused(false))}>

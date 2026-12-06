@@ -1343,13 +1343,6 @@ select {
   color: var(--accent);
 }
 
-.clips-group-head.static {
-  cursor: default;
-}
-
-.clips-group-head.static:hover strong {
-  color: inherit;
-}
 
 
 .clips-layout {
@@ -1429,23 +1422,38 @@ select {
 }
 
 .clips-group-head {
-  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding-right: 4px;
+}
+
+.clips-group-toggle {
+  flex: 1;
+  min-width: 0;
   display: flex;
   align-items: center;
   gap: 10px;
   padding: 8px 4px 6px 0;
   background: transparent;
   border: 0;
+  color: inherit;
   text-align: left;
   cursor: pointer;
 }
 
-.clips-group-head:hover strong {
+.clips-group-toggle > svg:first-child {
+  flex: none;
+  color: var(--muted);
+}
+
+.clips-group-toggle:hover strong {
   color: var(--accent);
 }
 
 .clips-group-head .game-main {
   flex: 1;
+  min-width: 0;
 }
 
 .clips-group .clip-list li {
@@ -2240,6 +2248,11 @@ button.cloud-btn:hover {
 .limit {
   color: var(--muted);
   gap: 6px;
+}
+
+.limit-input {
+  width: 84px;
+  padding: 4px 8px;
 }
 
 .queue {

@@ -262,8 +262,8 @@ function inline(text: string): ReactNode[] {
   );
 }
 
-/** Releases shown before "Show older". */
-const RECENT = 5;
+/** Releases shown before "Show older": just the latest one. */
+const RECENT = 1;
 
 /** What changed in each release (its commits), newest first. */
 function Changelog({ installed }: { installed: string }) {
