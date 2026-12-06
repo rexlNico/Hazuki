@@ -262,7 +262,8 @@ select {
 .game-row {
   width: 100%;
   display: grid;
-  grid-template-columns: 4px 40px 1fr auto auto 64px 100px auto auto;
+  /* Fixed widths: every row is its own grid, so auto columns would drift between rows. */
+  grid-template-columns: 4px 40px minmax(0, 1fr) 118px 96px 64px 100px 24px;
   align-items: center;
   gap: 16px;
   padding: 10px 12px 10px 0;
@@ -303,6 +304,7 @@ select {
 
 .kda {
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 .deaths {
