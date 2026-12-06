@@ -5,6 +5,7 @@ import { CloudCheck, CloudOff, StickyNote } from "lucide-react";
 import { useCloudEnabled } from "../uploads";
 import {
   POSITIONS,
+  formatBytes,
   formatDuration,
   formatTime,
   getViewDefaults,
@@ -22,6 +23,13 @@ import {
 } from "../api";
 
 const MAX_FEED = 50;
+
+type SortOrder = "newest" | "oldest" | "biggest";
+const SORTS: [SortOrder, string][] = [
+  ["newest", "Newest first"],
+  ["oldest", "Oldest first"],
+  ["biggest", "Biggest recordings"],
+];
 
 
 const DATE_RANGES: Record<Exclude<DateFilter, "all">, number> = {
@@ -170,6 +178,7 @@ export default function Library({ status, onOpen }: { status: Status | null; onO
   const [result, setResult] = useState<ResultFilter>("all");
   const [date, setDate] = useState<DateFilter>("all");
   const [sessionsOn, setSessionsOn] = useState(loadSessionsOn);
+  const [sort, setSort] = useState<SortOrder>("newest");
   const toggleSessions = (on: boolean) => {
     setSessionsOn(on);
     try {
@@ -226,7 +235,7 @@ export default function Library({ status, onOpen }: { status: Status | null; onO
     return [...list];
   }, [games, queue]);
 
-  const filtered = games.filter(
+  const matching = games.filter(
     (g) =>
       (!favoritesOnly || g.favorite) &&
       matches(g, search) &&
@@ -236,6 +245,15 @@ export default function Library({ status, onOpen }: { status: Status | null; onO
       (result === "all" || g.result === result) &&
       (date === "all" || Date.parse(g.startedAt) >= startOfDay(DATE_RANGES[date])),
   );
+  const filtered =
+    sort === "oldest"
+      ? [...matching].reverse()
+      : sort === "biggest"
+        ? [...matching].sort((a, b) => (b.videoBytes ?? 0) - (a.videoBytes ?? 0))
+        : matching;
+  const shownBytes = filtered.reduce((sum, g) => sum + (g.videoBytes ?? 0), 0);
+  // Sessions only make sense in time order (newest first).
+  const grouped = sessionsOn && sort === "newest";
 
   const inGame = status?.gameId != null;
 
@@ -261,6 +279,7 @@ export default function Library({ status, onOpen }: { status: Status | null; onO
           <span className="muted">
             {g.position && <span className="role-tag">{POSITIONS[g.position] ?? g.position}</span>}
             {queueName(g.queueId)} · {new Date(g.startedAt).toLocaleString()}
+            {g.videoBytes > 0 && <span className={sort === "biggest" ? "size-tag strong" : "size-tag"}> · {formatBytes(g.videoBytes)}</span>}
           </span>
         </span>
         <TeamComps game={g} />
@@ -312,6 +331,7 @@ export default function Library({ status, onOpen }: { status: Status | null; onO
           <h2>Recorded games</h2>
           <span className="muted small" title={root}>
             {filtered.length} of {games.length}
+            {shownBytes > 0 && ` · ${formatBytes(shownBytes)} of recordings`}
           </span>
         </div>
 
@@ -356,7 +376,17 @@ export default function Library({ status, onOpen }: { status: Status | null; onO
             <input type="checkbox" checked={favoritesOnly} onChange={(e) => setFavoritesOnly(e.target.checked)} />
             ★ Favourites
           </label>
-          <label className="toggle inline-toggle" title="Group games played close together (less than 90 minutes apart)">
+          <select value={sort} onChange={(e) => setSort(e.target.value as SortOrder)} aria-label="Sort">
+            {SORTS.map(([v, label]) => (
+              <option key={v} value={v}>
+                {label}
+              </option>
+            ))}
+          </select>
+          <label
+            className={`toggle inline-toggle ${sort !== "newest" ? "disabled" : ""}`}
+            title={sort === "newest" ? "Group games played close together (less than 90 minutes apart)" : "Sessions show when sorted newest first"}
+          >
             <input type="checkbox" checked={sessionsOn} onChange={(e) => toggleSessions(e.target.checked)} />
             Sessions
           </label>
@@ -375,7 +405,7 @@ export default function Library({ status, onOpen }: { status: Status | null; onO
           </p>
         ) : (
           <ul className="game-list">
-            {sessionsOn
+            {grouped
               ? shownSessions.flatMap((sess) => [
                   <SessionHead key={`s-${sess.games[0].id}`} session={sess} shown={sess.shown.length} />,
                   ...sess.shown.map(gameItem),

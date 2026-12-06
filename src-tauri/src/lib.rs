@@ -69,6 +69,8 @@ struct GameSummary {
     highlight_count: usize,
     clip_count: usize,
     has_video: bool,
+    /// Size of the full recording on this PC (0 without one).
+    video_bytes: u64,
     favorite: bool,
     video_removed: bool,
     /// The full recording is backed up to the cloud.
@@ -94,6 +96,7 @@ impl GameSummary {
             highlight_count: highlights::highlights(&r).len(),
             clip_count: r.clips.len(),
             has_video: video_path(&r, root).is_some(),
+            video_bytes: video_path(&r, root).and_then(|p| std::fs::metadata(p).ok()).map_or(0, |m| m.len()),
             favorite: r.favorite,
             video_removed: r.video_removed,
             cloud_video: r.video_file.as_ref().is_some_and(|v| r.uploaded.iter().any(|u| &u.path == v)),
@@ -307,6 +310,48 @@ fn save_image(name: String, bytes: Vec<u8>) -> Result<String, String> {
     std::fs::write(&path, bytes).map_err(|e| e.to_string())?;
     let _ = tauri_plugin_opener::reveal_item_in_dir(&path);
     Ok(path.display().to_string())
+}
+
+/// The settings file format: the settings plus a marker so other JSON isn't taken for it.
+#[derive(Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SettingsBackup {
+    hazuki_settings: u32,
+    app_version: String,
+    settings: settings::Settings,
+}
+
+fn json_path(path: &str) -> Result<PathBuf, String> {
+    let path = PathBuf::from(path);
+    let is_json = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("json"));
+    if !is_json || !path.is_absolute() {
+        return Err("choose a .json file".into());
+    }
+    Ok(path)
+}
+
+/// Write the current settings to a file (cloud passwords and keys stay in the
+/// Windows Credential Manager and are not included).
+#[tauri::command]
+fn export_settings(root: State<'_, RecordingsRoot>, path: String) -> Result<(), String> {
+    let path = json_path(&path)?;
+    let backup = SettingsBackup { hazuki_settings: 1, app_version: env!("CARGO_PKG_VERSION").into(), settings: root.0.get() };
+    let json = serde_json::to_vec_pretty(&backup).map_err(|e| e.to_string())?;
+    std::fs::write(&path, json).map_err(|e| format!("could not write the file: {e}"))
+}
+
+/// Read settings from a file made by `export_settings` (not applied yet).
+#[tauri::command]
+fn read_settings_file(path: String) -> Result<settings::Settings, String> {
+    let path = json_path(&path)?;
+    let bytes = std::fs::read(&path).map_err(|e| format!("could not read the file: {e}"))?;
+    if bytes.len() > 1_000_000 {
+        return Err("this is not a Hazuki settings file".into());
+    }
+    let backup: SettingsBackup =
+        serde_json::from_slice(&bytes).map_err(|_| "this is not a Hazuki settings file".to_string())?;
+    backup.settings.validate().map_err(|e| format!("the settings in this file are not valid: {e:#}"))?;
+    Ok(backup.settings)
 }
 
 /// Numbers of every saved game for the stats page, newest first.
@@ -1061,6 +1106,8 @@ pub fn run() {
             delete_cloud,
             download_cloud,
             save_image,
+            export_settings,
+            read_settings_file,
             download_statuses,
             download_queue,
             download_stop,

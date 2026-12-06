@@ -669,6 +669,71 @@ select {
   height: 28px;
 }
 
+.review-banner .review-all {
+  padding: 0 8px;
+  font-size: 12px;
+  font-weight: 600;
+  opacity: 0.7;
+}
+
+.review-banner .review-all.on {
+  opacity: 1;
+  color: var(--death);
+}
+
+.keys-anchor {
+  position: relative;
+}
+
+.keys-popover {
+  position: absolute;
+  bottom: calc(100% + 6px);
+  left: 0;
+  z-index: 30;
+  width: 320px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  box-shadow: 0 10px 30px rgb(0 0 0 / 0.35);
+}
+
+.keys-popover dl {
+  margin: 0;
+  display: grid;
+  gap: 5px;
+}
+
+.keys-popover dl > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 13px;
+}
+
+.keys-popover dt {
+  white-space: nowrap;
+  color: var(--muted);
+}
+
+.keys-popover dd {
+  margin: 0;
+  text-align: right;
+}
+
+kbd {
+  display: inline-block;
+  min-width: 18px;
+  padding: 0 5px;
+  border-radius: 4px;
+  border: 1px solid var(--border);
+  border-bottom-width: 2px;
+  background: var(--surface-2);
+  color: var(--text);
+  font: 600 11px/18px ui-monospace, monospace;
+  text-align: center;
+}
+
 .timeline-wrap {
   display: flex;
   align-items: flex-start;
@@ -1675,6 +1740,14 @@ select {
 
 .game-item .game-row {
   border-top: 0;
+}
+
+.size-tag.strong {
+  color: var(--text);
+}
+
+.inline-toggle.disabled {
+  opacity: 0.5;
 }
 
 .session-head {
@@ -2966,6 +3039,161 @@ button.cloud-btn:hover {
 
 .champ-cell:hover span {
   color: var(--accent);
+}
+
+.champ-table td:first-child {
+  white-space: nowrap;
+}
+
+.champ-table .champ-cell {
+  display: inline-flex;
+  vertical-align: middle;
+}
+
+.icon-btn.champ-open {
+  width: 26px;
+  height: 26px;
+  margin-left: 4px;
+  vertical-align: middle;
+  opacity: 0;
+}
+
+.champ-table tr:hover .champ-open,
+.champ-open:focus-visible {
+  opacity: 1;
+}
+
+/* Champion page */
+
+.champ-hero {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  flex-wrap: wrap;
+}
+
+.champ-hero .champ-icon,
+.champ-hero img {
+  border-radius: 12px;
+}
+
+.champ-hero .tile {
+  background: var(--surface-2);
+}
+
+.champ-hero-main {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 160px;
+}
+
+.champ-hero-main h1 {
+  margin: 0;
+  font-size: 28px;
+}
+
+.champ-hero-stats {
+  flex: 1;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+  gap: 10px;
+}
+
+.champ-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(340px, 1fr));
+  gap: 16px;
+  align-items: start;
+  margin-top: 16px;
+}
+
+.champ-grid .card {
+  margin: 0;
+}
+
+.champ-page-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-top: 6px;
+}
+
+.champ-page-row {
+  width: 100%;
+  display: grid;
+  grid-template-columns: 24px minmax(0, 1fr) 110px 56px;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 2px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  font-size: 14px;
+}
+
+.champ-page-row > span:nth-child(2) {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.champ-page-row .champ-page-label {
+  grid-column: 1 / span 2;
+}
+
+.champ-sub-head {
+  margin-top: 14px;
+}
+
+.champ-games {
+  list-style: none;
+  margin: 6px 0 0;
+  padding: 0;
+}
+
+.champ-game {
+  width: 100%;
+  display: grid;
+  grid-template-columns: 10px 78px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  padding: 5px 4px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.champ-game:hover {
+  background: var(--surface-2);
+}
+
+.champ-game-vs {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.result-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--border);
+}
+
+.result-dot.win {
+  background: var(--win);
+}
+
+.result-dot.loss {
+  background: var(--loss);
 }
 
 .wr {

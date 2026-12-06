@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { ArrowUpRight } from "lucide-react";
 import { ChampionIcon, ItemIcon } from "./Icons";
 import { ActivityBars, GameBars, PercentLine, RankLine, type Bar, type LinePoint, type RankPoint, type StackDay } from "./Charts";
 import { useDDragon } from "../ddragon";
@@ -235,6 +236,8 @@ export default function StatsPage({ onOpenGame }: { onOpenGame: (id: string) => 
   const [sort, setSort] = useState<SortKey>("games");
   const [metric, setMetric] = useState<Metric>("kda");
   const [enemyView, setEnemyView] = useState<EnemyView>("deaths");
+  /** Champion whose own page is open. */
+  const [champPage, setChampPage] = useState<string | null>(null);
 
   // Start with the default filters from the settings.
   useEffect(() => {
@@ -637,6 +640,16 @@ export default function StatsPage({ onOpenGame }: { onOpenGame: (id: string) => 
       </main>
     );
 
+  if (champPage)
+    return (
+      <ChampionPage
+        champion={champPage}
+        games={played.filter((g) => g.champion === champPage)}
+        onBack={() => setChampPage(null)}
+        onOpenGame={onOpenGame}
+      />
+    );
+
   const sortHeader = (key: SortKey, label: string, num = true) => (
     <th aria-sort={sort === key ? (key === "name" ? "ascending" : "descending") : "none"} className={num ? "num" : ""}>
       <button className={`th-btn ${sort === key ? "active" : ""}`} onClick={() => setSort(key)}>
@@ -746,6 +759,11 @@ export default function StatsPage({ onOpenGame }: { onOpenGame: (id: string) => 
         {length !== "all" && (
           <button className="btn ghost small filter-chip" title="Remove this filter" onClick={() => setLength("all")}>
             {lengthName(length)} ×
+          </button>
+        )}
+        {champion !== "all" && (
+          <button className="btn small" onClick={() => setChampPage(champion)}>
+            <ChampionIcon name={champion} size={18} /> {champion} page
           </button>
         )}
         {filtered && (
@@ -962,6 +980,11 @@ export default function StatsPage({ onOpenGame }: { onOpenGame: (id: string) => 
                               {(group === "champion" || (group === "opponent" && key)) && <ChampionIcon name={key} size={26} />}
                               <span>{label}</span>
                             </button>
+                            {group === "champion" && key !== "Unknown" && (
+                              <button className="icon-btn champ-open" title={`Open the ${label} page`} onClick={() => setChampPage(key)}>
+                                <ArrowUpRight size={15} />
+                              </button>
+                            )}
                           </td>
                           <td className="num">{t.games}</td>
                           <td className="num">
@@ -1193,5 +1216,243 @@ function Tile({ label, value, sub }: { label: string; value: string; sub?: strin
       <span className="tile-value num">{value}</span>
       <span className="muted small num">{sub ?? " "}</span>
     </div>
+  );
+}
+
+/** How well a single game went, for "best / worst games": KDA plus a bonus for winning. */
+const gameScore = (g: GameStats) =>
+  ((g.kills ?? 0) + (g.assists ?? 0)) / Math.max(1, g.deaths ?? 0) + (g.result === "Win" ? 2 : 0);
+
+/** Win/loss bar with games count, used in the champion page lists. */
+function WinRow({ t, children, onClick, title }: { t: Totals; children: ReactNode; onClick?: () => void; title?: string }) {
+  const r = winRate(t);
+  const content = (
+    <>
+      {children}
+      <span className="wr">
+        <span className="wr-bar">
+          <span style={{ width: `${(r ?? 0) * 100}%` }} className={r != null && r >= 0.5 ? "good" : ""} />
+        </span>
+        <span className="num small">{pct(r)}</span>
+      </span>
+      <span className="muted small num">
+        {t.wins}W {t.decided - t.wins}L
+      </span>
+    </>
+  );
+  return onClick ? (
+    <button className="champ-page-row" onClick={onClick} title={title}>
+      {content}
+    </button>
+  ) : (
+    <div className="champ-page-row">{content}</div>
+  );
+}
+
+/** Everything about one champion: totals, roles, patches, matchups, items and the best and worst games. */
+function ChampionPage(props: {
+  champion: string;
+  games: GameStats[];
+  onBack: () => void;
+  onOpenGame: (id: string) => void;
+}) {
+  const { champion, games, onBack, onOpenGame } = props;
+  const dd = useDDragon();
+
+  const totals = useMemo(() => {
+    const t = emptyTotals();
+    games.forEach((g) => add(t, g));
+    return t;
+  }, [games]);
+
+  const by = (key: (g: GameStats) => string | null) => {
+    const map = new Map<string, Totals>();
+    for (const g of games) {
+      const k = key(g);
+      if (k == null) continue;
+      if (!map.has(k)) map.set(k, emptyTotals());
+      add(map.get(k)!, g);
+    }
+    return [...map.entries()];
+  };
+
+  const roles = useMemo(() => by((g) => g.position).sort((a, b) => b[1].games - a[1].games), [games]); // eslint-disable-line react-hooks/exhaustive-deps
+  const patches = useMemo(() => by((g) => g.patch ?? null).sort((a, b) => comparePatch(a[0], b[0])), [games]); // eslint-disable-line react-hooks/exhaustive-deps
+  const matchups = useMemo(
+    () => by((g) => g.opponent).sort((a, b) => b[1].games - a[1].games || (winRate(b[1]) ?? 0) - (winRate(a[1]) ?? 0)),
+    [games], // eslint-disable-line react-hooks/exhaustive-deps
+  );
+
+  /** Finished items with how often they were built and the win rate with them. */
+  const items = useMemo(() => {
+    const finished = dd?.finishedItems?.length ? new Set(dd.finishedItems) : null;
+    const map = new Map<number, Totals>();
+    for (const g of games)
+      for (const id of new Set(g.items)) {
+        if (finished && !finished.has(id)) continue;
+        if (!map.has(id)) map.set(id, emptyTotals());
+        add(map.get(id)!, g);
+      }
+    return [...map.entries()].sort((a, b) => b[1].games - a[1].games).slice(0, 8);
+  }, [games, dd]);
+
+  const ranked = useMemo(() => [...games].filter((g) => g.kills != null).sort((a, b) => gameScore(b) - gameScore(a)), [games]);
+  const best = ranked.slice(0, 3);
+  // Never the same game in both lists.
+  const worst = ranked.slice(Math.max(3, ranked.length - 3)).reverse();
+  const recent = games.slice(0, 10);
+
+  const gameRow = (g: GameStats) => (
+    <li key={g.id}>
+      <button className="champ-game" onClick={() => onOpenGame(g.id)} title="Open game">
+        <span className={`result-dot ${outcome(g)}`} />
+        <span className="num">
+          {g.kills ?? "–"}/<span className="loss-text">{g.deaths ?? "–"}</span>/{g.assists ?? "–"}
+        </span>
+        <span className="champ-game-vs">
+          {g.opponent && <ChampionIcon name={g.opponent} size={20} />}
+          <span className="muted small">{g.opponent ? `vs ${g.opponent}` : g.position ? roleName(g.position) : ""}</span>
+        </span>
+        <span className="muted small num">{shortDate(new Date(g.startedAt))}</span>
+      </button>
+    </li>
+  );
+
+  const wr = winRate(totals);
+
+  return (
+    <main className="app stats-page">
+      <div className="stats-toolbar">
+        <button className="btn ghost" onClick={onBack}>
+          ← All stats
+        </button>
+      </div>
+
+      <section className="card champ-hero">
+        <ChampionIcon name={champion} size={72} />
+        <div className="champ-hero-main">
+          <h1>{champion}</h1>
+          <span className="muted">
+            {totals.games} game{totals.games === 1 ? "" : "s"}
+            {roles.length > 0 && ` · mostly ${roleName(roles[0][0])}`}
+          </span>
+        </div>
+        <div className="champ-hero-stats">
+          <Tile label="Win rate" value={pct(wr)} sub={`${totals.wins}W ${totals.decided - totals.wins}L`} />
+          <Tile
+            label="KDA"
+            value={kda(totals).toFixed(2)}
+            sub={`${avg(totals.kills, totals.games)} / ${avg(totals.deaths, totals.games)} / ${avg(totals.assists, totals.games)}`}
+          />
+          <Tile label="CS / min" value={fixed(csMin(totals))} />
+          <Tile label="Damage / game" value={avgDamage(totals) == null ? "—" : Math.round(avgDamage(totals)!).toLocaleString()} />
+        </div>
+      </section>
+
+      <div className="champ-grid">
+        <section className="card">
+          <div className="chart-head">
+            <h2>Matchups</h2>
+            <span className="muted small">lane opponents</span>
+          </div>
+          {matchups.length === 0 ? (
+            <p className="muted small chart-empty">No lane opponents known for these games.</p>
+          ) : (
+            <div className="champ-page-list">
+              {matchups.slice(0, 10).map(([name, t]) => (
+                <WinRow key={name} t={t}>
+                  <ChampionIcon name={name} size={24} />
+                  <span>
+                    vs {name} <span className="muted small">· {t.games}</span>
+                  </span>
+                </WinRow>
+              ))}
+            </div>
+          )}
+        </section>
+
+        <section className="card">
+          <div className="chart-head">
+            <h2>Items</h2>
+            <span className="muted small">{dd?.finishedItems?.length ? "finished items" : "items"} at game end</span>
+          </div>
+          {items.length === 0 ? (
+            <p className="muted small chart-empty">No item data for these games.</p>
+          ) : (
+            <div className="champ-page-list">
+              {items.map(([id, t]) => {
+                const name = dd?.itemNames?.[id] ?? `Item ${id}`;
+                return (
+                  <WinRow key={id} t={t}>
+                    <ItemIcon id={id} name={name} size={24} />
+                    <span>
+                      {name} <span className="muted small">· {t.games}</span>
+                    </span>
+                  </WinRow>
+                );
+              })}
+            </div>
+          )}
+        </section>
+
+        <section className="card">
+          <div className="chart-head">
+            <h2>By patch</h2>
+          </div>
+          {patches.length === 0 ? (
+            <p className="muted small chart-empty">Patches are filled in from the League client's match history while it's open.</p>
+          ) : (
+            <div className="champ-page-list">
+              {patches.map(([p, t]) => (
+                <WinRow key={p} t={t}>
+                  <span className="champ-page-label">
+                    Patch {p} <span className="muted small">· {t.games}</span>
+                  </span>
+                </WinRow>
+              ))}
+            </div>
+          )}
+          {roles.length > 1 && (
+            <>
+              <div className="chart-head champ-sub-head">
+                <h2>By role</h2>
+              </div>
+              <div className="champ-page-list">
+                {roles.map(([r, t]) => (
+                  <WinRow key={r} t={t}>
+                    <span className="champ-page-label">
+                      {roleName(r)} <span className="muted small">· {t.games}</span>
+                    </span>
+                  </WinRow>
+                ))}
+              </div>
+            </>
+          )}
+        </section>
+
+        <section className="card">
+          <div className="chart-head">
+            <h2>Best games</h2>
+          </div>
+          <ul className="champ-games">{best.map(gameRow)}</ul>
+          {worst.length > 0 && (
+            <>
+              <div className="chart-head champ-sub-head">
+                <h2>Worst games</h2>
+              </div>
+              <ul className="champ-games">{worst.map(gameRow)}</ul>
+            </>
+          )}
+        </section>
+
+        <section className="card">
+          <div className="chart-head">
+            <h2>Recent games</h2>
+            <span className="muted small">last {recent.length}</span>
+          </div>
+          <ul className="champ-games">{recent.map(gameRow)}</ul>
+        </section>
+      </div>
+    </main>
   );
 }

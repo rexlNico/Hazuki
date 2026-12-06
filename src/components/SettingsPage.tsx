@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import { open } from "@tauri-apps/plugin-dialog";
-import { AppWindow, Check, Cloud, HardDrive, Keyboard, ListFilter, Video, type LucideIcon } from "lucide-react";
+import { open, save as saveDialog } from "@tauri-apps/plugin-dialog";
+import { AppWindow, Check, Cloud, Download, HardDrive, Keyboard, ListFilter, Upload, Video, type LucideIcon } from "lucide-react";
 import { UpdateSettings } from "./Updates";
 import CloudSettings from "./CloudSettings";
 import Troubleshooting from "./Troubleshooting";
@@ -11,7 +11,9 @@ import {
   MODES as GAME_MODES,
   POSITIONS,
   QUEUES,
+  exportSettings,
   getSettings,
+  readSettingsFile,
   onStorageChanged,
   saveSettings,
   storageUsage,
@@ -553,6 +555,13 @@ export default function SettingsPage({ recording }: { recording: boolean }) {
           )}
           {category === "app" && (
             <>
+            <BackupSettings
+              current={draft}
+              onImport={(s) => {
+                update(() => s);
+              }}
+            />
+
             <UpdateSettings recording={recording} />
 
             <Troubleshooting />
@@ -561,6 +570,73 @@ export default function SettingsPage({ recording }: { recording: boolean }) {
         </div>
       </div>
     </main>
+  );
+}
+
+/** Export the settings to a file, or load them from one (new PC, reinstall). */
+function BackupSettings({ current, onImport }: { current: Settings; onImport: (s: Settings) => void }) {
+  const [message, setMessage] = useState<{ text: string; error?: boolean } | null>(null);
+
+  const doExport = async () => {
+    setMessage(null);
+    try {
+      const date = new Date().toISOString().slice(0, 10);
+      const path = await saveDialog({
+        title: "Export Hazuki settings",
+        defaultPath: `Hazuki settings ${date}.json`,
+        filters: [{ name: "Hazuki settings", extensions: ["json"] }],
+      });
+      if (!path) return;
+      await exportSettings(path);
+      setMessage({ text: `Exported to ${path}` });
+    } catch (e) {
+      setMessage({ text: String(e), error: true });
+    }
+  };
+
+  const doImport = async () => {
+    setMessage(null);
+    try {
+      const path = await open({ title: "Import Hazuki settings", filters: [{ name: "Hazuki settings", extensions: ["json"] }] });
+      if (typeof path !== "string") return;
+      const imported = await readSettingsFile(path);
+      if (!confirm("Replace your current settings with the ones from this file?")) return;
+      let next = imported;
+      if (imported.recordingsDir !== current.recordingsDir) {
+        const useTheirs = confirm(
+          `The file uses a different recordings folder:
+${imported.recordingsDir}
+
+OK = use that folder, Cancel = keep ${current.recordingsDir}`,
+        );
+        if (!useTheirs) next = { ...imported, recordingsDir: current.recordingsDir };
+      }
+      onImport(next);
+      setMessage({
+        text: "Settings imported. If you use cloud storage, enter its password or secret key again under Cloud.",
+      });
+    } catch (e) {
+      setMessage({ text: String(e), error: true });
+    }
+  };
+
+  return (
+    <section className="card">
+      <h2>Backup</h2>
+      <p className="muted small">
+        Save all settings (recording, hotkeys, storage, cloud, views) to a file, for example before reinstalling or to set up
+        another PC. Cloud passwords and keys are not included.
+      </p>
+      <div className="player-controls">
+        <button className="btn ghost" onClick={doExport}>
+          <Download size={15} /> Export settings
+        </button>
+        <button className="btn ghost" onClick={doImport}>
+          <Upload size={15} /> Import settings
+        </button>
+      </div>
+      {message && <p className={`small ${message.error ? "error" : "ok-text"}`}>{message.text}</p>}
+    </section>
   );
 }
 

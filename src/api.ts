@@ -32,6 +32,8 @@ export interface GameSummary {
   highlightCount: number;
   clipCount: number;
   hasVideo: boolean;
+  /** Size of the full recording on this PC (0 without one). */
+  videoBytes: number;
   favorite: boolean;
   videoRemoved: boolean;
   cloudVideo: boolean;
@@ -424,6 +426,10 @@ export const getViewDefaults = (): Promise<ViewDefaults> =>
     .catch(() => ({}));
 
 export const getSettings = () => invoke<Settings>("get_settings");
+/** Write the current settings to a .json file (cloud secrets are not included). */
+export const exportSettings = (path: string) => invoke<void>("export_settings", { path });
+/** Read settings from an exported file, without applying them. */
+export const readSettingsFile = (path: string) => invoke<Settings>("read_settings_file", { path });
 export const saveSettings = (settings: Settings) => invoke<Settings>("save_settings", { settings });
 export const storageUsage = () => invoke<StorageUsage>("storage_usage");
 export const setFavorite = (id: string, favorite: boolean) =>

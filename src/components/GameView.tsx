@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ChevronLeft, ChevronRight, Copy, ExternalLink, FolderOpen, LoaderCircle, Plus, RotateCcw, Scissors, Send, Skull, Star, Trash2, X } from "lucide-react";
+import { ChevronLeft, ChevronRight, Copy, ExternalLink, FolderOpen, Keyboard, LoaderCircle, Plus, RotateCcw, Scissors, Send, Skull, Star, Trash2, X } from "lucide-react";
 import { ChampionIcon, ClipKindIcon, ItemIcon, MomentIcon } from "./Icons";
 import Timeline from "./Timeline";
-import VideoPlayer from "./VideoPlayer";
+import VideoPlayer, { isTyping } from "./VideoPlayer";
 import BuildOrder from "./BuildOrder";
 import SummaryExport from "./SummaryExport";
 import CloudButton from "./CloudButton";
@@ -62,6 +62,35 @@ type PlayMode = "all" | "highlights" | "best";
 /** Death review: start this long before the death, pause this long after. */
 const REVIEW_BEFORE = 15;
 const REVIEW_AFTER = 3;
+/** Pause between deaths when the review plays them all. */
+const REVIEW_GAP_MS = 1200;
+const REVIEW_ALL_KEY = "hazuki.review.all";
+/** Seconds before a death when jumping to it with the keyboard. */
+const DEATH_LEAD = 8;
+
+/** Keys on the game page (the player's own keys are listed too). */
+const SHORTCUTS: [string, string][] = [
+  ["Space / K", "Play / pause"],
+  ["← / →", "Back / forward 5 s"],
+  ["J / L", "Back / forward 10 s"],
+  [", / .", "Previous / next frame (pauses)"],
+  ["< / >", "Slower / faster"],
+  ["N / P", "Next / previous highlight"],
+  ["D / Shift+D", "Next / previous death"],
+  ["] / [", "Next / previous marker"],
+  ["↑ / ↓", "Volume"],
+  ["M", "Mute"],
+  ["F", "Fullscreen"],
+  ["?", "Show these keys"],
+];
+
+function loadReviewAll() {
+  try {
+    return localStorage.getItem(REVIEW_ALL_KEY) !== "0";
+  } catch {
+    return true;
+  }
+}
 
 export default function GameView({ id, onBack }: { id: string; onBack: () => void }) {
   const [detail, setDetail] = useState<GameDetail | null>(null);
@@ -221,6 +250,10 @@ function GameBody({ detail, reload }: { detail: GameDetail; reload: () => void }
   const [range, setRange] = useState<Range | null>(null);
   /** Index into `deaths` while reviewing deaths. */
   const [review, setReview] = useState<number | null>(null);
+  /** The review moves on to the next death by itself. */
+  const [reviewAll, setReviewAll] = useState(loadReviewAll);
+  const reviewTimer = useRef<number | null>(null);
+  const [showKeys, setShowKeys] = useState(false);
   /** Pause here (video seconds), used by the death review. */
   const stopAt = useRef<number | null>(null);
   const { highlights, record } = detail;
@@ -257,11 +290,28 @@ function GameBody({ detail, reload }: { detail: GameDetail; reload: () => void }
   /** Seek from a user action (not the death review). */
   const userSeek = (t: number) => {
     stopAt.current = null;
+    cancelReviewTimer();
     seek(t);
+  };
+
+  const cancelReviewTimer = () => {
+    if (reviewTimer.current != null) window.clearTimeout(reviewTimer.current);
+    reviewTimer.current = null;
+  };
+
+  const toggleReviewAll = () => {
+    const on = !reviewAll;
+    setReviewAll(on);
+    try {
+      localStorage.setItem(REVIEW_ALL_KEY, on ? "1" : "0");
+    } catch {
+      /* not remembered */
+    }
   };
 
   const reviewDeath = (i: number) => {
     const d = deaths[i];
+    cancelReviewTimer();
     if (!d) return;
     setReview(i);
     setPlayMode("all");
@@ -270,9 +320,12 @@ function GameBody({ detail, reload }: { detail: GameDetail; reload: () => void }
   };
 
   const endReview = () => {
+    cancelReviewTimer();
     setReview(null);
     stopAt.current = null;
   };
+
+  useEffect(() => cancelReviewTimer, []);
 
   const jump = (dir: 1 | -1) => {
     const source = playList ?? highlights;
@@ -289,6 +342,12 @@ function GameBody({ detail, reload }: { detail: GameDetail; reload: () => void }
     if (stopAt.current != null && v.currentTime >= stopAt.current) {
       stopAt.current = null;
       v.pause();
+      // Death review playing them all: on to the next one after a short pause.
+      if (review != null && reviewAll && review + 1 < deaths.length) {
+        const next = review + 1;
+        cancelReviewTimer();
+        reviewTimer.current = window.setTimeout(() => reviewDeath(next), REVIEW_GAP_MS);
+      }
     }
     if (!playList || v.paused || playList.length === 0) return;
     // Outside the chosen segments: skip ahead to the next one, or stop at the end.
@@ -304,6 +363,63 @@ function GameBody({ detail, reload }: { detail: GameDetail; reload: () => void }
     : detail.videoPath && videoSrc(detail.videoPath, detail.record.videoFinalized);
 
   const reviewing = review != null && !playingClip ? deaths[review] : null;
+
+  // Keys to jump between highlights, deaths and markers ("?" lists all keys).
+  const keys = useRef<(e: KeyboardEvent) => void>(() => {});
+  keys.current = (e: KeyboardEvent) => {
+    if (isTyping(e.target) || e.ctrlKey || e.altKey || e.metaKey) return;
+    if (e.key === "?") {
+      setShowKeys((s) => !s);
+      e.preventDefault();
+      return;
+    }
+    if (e.key === "Escape" && showKeys) {
+      setShowKeys(false);
+      return;
+    }
+    if (!detail.videoPath || playingClip) return;
+    const t = video.current?.currentTime ?? time;
+    const nextOf = (times: number[], dir: 1 | -1) =>
+      dir === 1 ? times.find((x) => x > t + 0.5) : [...times].reverse().find((x) => x < t - 1);
+    switch (e.key) {
+      case "n":
+      case "p":
+        jump(e.key === "n" ? 1 : -1);
+        break;
+      case "d":
+      case "D": {
+        const dir = e.key === "d" ? 1 : -1;
+        if (review != null) {
+          reviewDeath(review + dir);
+        } else {
+          // Death moments relative to where the jump lands (a little before each).
+          const target = nextOf(
+            deaths.map((d) => Math.max(0, d.videoTime - DEATH_LEAD)),
+            dir,
+          );
+          if (target != null) userSeek(target);
+        }
+        break;
+      }
+      case "]":
+      case "[": {
+        const target = nextOf(
+          [...markers].map((m) => m.time).sort((a, b) => a - b),
+          e.key === "]" ? 1 : -1,
+        );
+        if (target != null) userSeek(target);
+        break;
+      }
+      default:
+        return;
+    }
+    e.preventDefault();
+  };
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => keys.current(e);
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
 
   return (
     <div className="game-layout">
@@ -341,6 +457,14 @@ function GameBody({ detail, reload }: { detail: GameDetail; reload: () => void }
                     onClick={() => reviewDeath(review! + 1)}
                   >
                     <ChevronRight size={16} />
+                  </button>
+                  <button
+                    className={`player-btn review-all ${reviewAll ? "on" : ""}`}
+                    title={reviewAll ? "Playing every death in a row: click to stop after each one" : "Stopping after each death: click to play them all in a row"}
+                    aria-pressed={reviewAll}
+                    onClick={toggleReviewAll}
+                  >
+                    {reviewAll ? "All" : "One"}
                   </button>
                   <button className="player-btn" title="End review" onClick={endReview}>
                     <X size={15} />
@@ -400,6 +524,30 @@ function GameBody({ detail, reload }: { detail: GameDetail; reload: () => void }
                     ✂ Create clip here
                   </button>
                 )}
+                <span className="keys-anchor">
+                  <button className="btn ghost" title="Keyboard shortcuts (?)" aria-expanded={showKeys} onClick={() => setShowKeys(!showKeys)}>
+                    <Keyboard size={15} /> Keys
+                  </button>
+                  {showKeys && (
+                    <div className="keys-popover" role="dialog" aria-label="Keyboard shortcuts">
+                      <dl>
+                        {SHORTCUTS.map(([k, what]) => (
+                          <div key={k}>
+                            <dt>
+                              {k.split(" / ").map((part, i) => (
+                                <span key={part}>
+                                  {i > 0 && " / "}
+                                  <kbd>{part}</kbd>
+                                </span>
+                              ))}
+                            </dt>
+                            <dd>{what}</dd>
+                          </div>
+                        ))}
+                      </dl>
+                    </div>
+                  )}
+                </span>
                 {deaths.length > 0 && (
                   <button className={`btn ${review != null ? "on" : ""}`} onClick={() => (review != null ? endReview() : reviewDeath(0))}>
                     <Skull size={14} /> {review != null ? "End death review" : `Review deaths (${deaths.length})`}
