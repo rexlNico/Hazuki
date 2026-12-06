@@ -133,10 +133,22 @@ function loadSessionsOn() {
   }
 }
 
+/** "+18 LP" / "−15 LP", coloured. */
+function LpChange({ lp, title }: { lp: number; title?: string }) {
+  return (
+    <span className={`lp-tag ${lp > 0 ? "win-text" : lp < 0 ? "loss-text" : "muted"}`} title={title}>
+      {lp > 0 ? "+" : lp < 0 ? "−" : "±"}
+      {Math.abs(lp)} LP
+    </span>
+  );
+}
+
 function SessionHead({ session: s, shown }: { session: Session; shown: number }) {
   const day = new Date(s.start).toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short" });
   const time = (t: number) => new Date(t).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
   const count = s.games.length;
+  const lpGames = s.games.filter((g) => g.lpChange != null);
+  const lp = lpGames.reduce((sum, g) => sum + (g.lpChange ?? 0), 0);
   return (
     <li className="session-head">
       <span className="session-title">
@@ -149,6 +161,7 @@ function SessionHead({ session: s, shown }: { session: Session; shown: number })
       {s.wins + s.losses > 0 && (
         <span className="session-record num">
           <span className="win-text">{s.wins}W</span> <span className="loss-text">{s.losses}L</span>
+          {lpGames.length > 0 && <> · <LpChange lp={lp} /></>}
         </span>
       )}
       {s.lossStreak >= TILT_STREAK ? (
@@ -278,7 +291,14 @@ export default function Library({ status, onOpen }: { status: Status | null; onO
           </strong>
           <span className="muted">
             {g.position && <span className="role-tag">{POSITIONS[g.position] ?? g.position}</span>}
-            {queueName(g.queueId)} · {new Date(g.startedAt).toLocaleString()}
+            {queueName(g.queueId)}
+            {g.lpChange != null && (
+              <>
+                {" "}
+                <LpChange lp={g.lpChange} title={g.rank ? `${g.rank} after this game` : undefined} />
+              </>
+            )}{" "}
+            · {new Date(g.startedAt).toLocaleString()}
             {g.videoBytes > 0 && <span className={sort === "biggest" ? "size-tag strong" : "size-tag"}> · {formatBytes(g.videoBytes)}</span>}
           </span>
         </span>

@@ -130,6 +130,17 @@ pub fn notify(app: &AppHandle, settings: &Settings, title: &str, body: &str) {
     }
 }
 
+/// A problem the player should know about; shown unless warnings are off.
+pub fn warn(app: &AppHandle, settings: &Settings, title: &str, body: &str) {
+    log::warn!("{title}: {body}");
+    if !settings.warnings {
+        return;
+    }
+    if let Err(e) = app.notification().builder().title(title).body(body).show() {
+        log::warn!("notification failed: {e}");
+    }
+}
+
 pub fn parse_shortcut(s: &str) -> Result<Shortcut> {
     Shortcut::from_str(s.trim()).map_err(|e| anyhow::anyhow!("invalid hotkey '{s}': {e}"))
 }

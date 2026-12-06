@@ -128,6 +128,22 @@ pub fn mode_of(queue_id: Option<i64>, game_mode: Option<&str>) -> Mode {
     }
 }
 
+impl Mode {
+    /// Key used in settings (`ranked`, `aram`, ...).
+    pub fn key(self) -> &'static str {
+        match self {
+            Mode::Ranked => "ranked",
+            Mode::Normal => "normal",
+            Mode::Aram => "aram",
+            Mode::Arena => "arena",
+            Mode::Coop => "coop",
+            Mode::Practice => "practice",
+            Mode::Custom => "custom",
+            Mode::Other => "other",
+        }
+    }
+}
+
 impl ModeSettings {
     pub fn records(&self, mode: Mode) -> bool {
         match mode {
@@ -151,11 +167,42 @@ pub struct StorageSettings {
     /// Re-encode recordings older than this many days to a smaller size
     /// (720p, 30 fps); 0 = off. Favourites are left alone.
     pub shrink_after_days: u32,
+    /// Delete recordings of some kinds of games after a number of days.
+    pub cleanup: CleanupRules,
 }
 
 impl Default for StorageSettings {
     fn default() -> Self {
-        Self { max_recordings_gb: 100.0, shrink_after_days: 0 }
+        Self { max_recordings_gb: 100.0, shrink_after_days: 0, cleanup: CleanupRules::default() }
+    }
+}
+
+/// Age limits for recordings by kind of game. Only the video is deleted;
+/// game data and clips stay, and favourites are never touched.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct CleanupRules {
+    /// Days to keep recordings, by mode key (`ranked`, `aram`, ...). A
+    /// missing mode or 0 keeps them.
+    pub days: BTreeMap<String, u32>,
+    /// Keep games that have clips, markers or notes.
+    pub keep_marked: bool,
+}
+
+impl Default for CleanupRules {
+    fn default() -> Self {
+        Self { days: BTreeMap::new(), keep_marked: true }
+    }
+}
+
+impl CleanupRules {
+    /// Days to keep recordings of `mode`, if limited.
+    pub fn days_for(&self, mode: Mode) -> Option<u32> {
+        self.days.get(mode.key()).copied().filter(|d| *d > 0)
+    }
+
+    pub fn any(&self) -> bool {
+        self.days.values().any(|d| *d > 0)
     }
 }
 
@@ -193,6 +240,9 @@ pub struct Settings {
     pub storage: StorageSettings,
     pub hotkey: HotkeySettings,
     pub notifications: bool,
+    /// Problems (recording failed, low disk space, missing video), shown
+    /// even with the other notifications off.
+    pub warnings: bool,
     pub launch_at_startup: bool,
     /// Look for a new release at start and every few hours.
     pub auto_update_check: bool,
@@ -211,6 +261,7 @@ impl Default for Settings {
             storage: StorageSettings::default(),
             hotkey: HotkeySettings::default(),
             notifications: true,
+            warnings: true,
             launch_at_startup: false,
             auto_update_check: true,
             cloud: crate::cloud::CloudSettings::default(),
@@ -236,6 +287,9 @@ impl Settings {
         }
         if self.storage.shrink_after_days > 3650 {
             bail!("shrink age must be at most 3650 days");
+        }
+        if self.storage.cleanup.days.values().any(|d| *d > 3650) {
+            bail!("cleanup age must be at most 3650 days");
         }
         if self.hotkey.enabled {
             crate::desktop::parse_shortcut(&self.hotkey.shortcut)?;

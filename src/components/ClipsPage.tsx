@@ -3,6 +3,7 @@ import { ChevronDown, ChevronRight, Clapperboard, Copy, ExternalLink, FolderOpen
 import { ChampionIcon } from "./Icons";
 import Thumb from "./Thumb";
 import VideoPlayer from "./VideoPlayer";
+import ClipTrim from "./ClipTrim";
 import CloudButton from "./CloudButton";
 import { uploadOf, useCloudEnabled, useDownloads, useUploads } from "../uploads";
 import {
@@ -407,6 +408,19 @@ export default function ClipsPage({ onOpenGame }: { onOpenGame: (id: string) => 
                 Open game
               </button>
             </div>
+            <ClipTrim
+              key={`trim-${keyOf(current)}`}
+              game={current.group.game.id}
+              file={current.clip.file}
+              length={clipLength(current.clip)}
+              videoRef={video}
+              onSaved={reload}
+              onNotice={(msg) => {
+                setError(null);
+                setNotice(msg);
+              }}
+              onError={setError}
+            />
           </>
         ) : (
           <div className="clip-empty">

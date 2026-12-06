@@ -3337,3 +3337,204 @@ button.cloud-btn:hover {
   gap: 8px;
   cursor: pointer;
 }
+
+/* Storage: delete recordings by kind of game */
+.cleanup-rules {
+  display: grid;
+  gap: 6px;
+  max-width: 520px;
+}
+
+.cleanup-rule {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 150px;
+  align-items: center;
+  gap: 12px;
+}
+
+.cleanup-rule > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cleanup-rule select.muted {
+  color: var(--muted);
+}
+
+.cleanup-rules .check-inline {
+  margin-top: 4px;
+}
+
+.lp-tag {
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+}
+
+/* Clips: mark a part to save or turn into a GIF */
+.trim-bar {
+  display: grid;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.trim-track {
+  position: relative;
+  height: 6px;
+  border-radius: 3px;
+  background: var(--border);
+}
+
+.trim-sel {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  border-radius: 3px;
+  background: var(--accent);
+  opacity: 0.7;
+}
+
+.trim-head {
+  position: absolute;
+  top: -3px;
+  width: 2px;
+  height: 12px;
+  margin-left: -1px;
+  background: var(--text);
+}
+
+.trim-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.trim-range {
+  min-width: 128px;
+  text-align: center;
+}
+
+.trim-spacer {
+  flex: 1;
+}
+
+.trim-controls select.input {
+  width: auto;
+}
+
+/* Stats: vision */
+.vision-tiles {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.vision-tiles > span {
+  display: grid;
+  align-content: start;
+  gap: 2px;
+}
+
+.vision-tiles strong {
+  font-size: 18px;
+}
+
+.vision-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+  margin-bottom: 6px;
+}
+
+.vision-table th {
+  text-align: left;
+  font-weight: 500;
+  color: var(--muted);
+  font-size: 12px;
+  padding: 4px 0;
+}
+
+.vision-table th.num,
+.vision-table td.num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.vision-table td {
+  padding: 4px 0;
+  border-top: 1px solid var(--border);
+}
+
+.vision-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* Stats: champion pool */
+.pool-list {
+  list-style: none;
+  margin: 6px 0;
+  padding: 0;
+  display: grid;
+  gap: 2px;
+}
+
+.pool-row {
+  width: 100%;
+  display: grid;
+  grid-template-columns: 24px minmax(0, 7em) minmax(0, 1fr) 24px 36px;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 6px;
+  border-radius: 6px;
+  background: none;
+  border: 0;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.pool-row:hover {
+  background: var(--hover, rgba(255, 255, 255, 0.05));
+}
+
+.pool-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+}
+
+.pool-bar {
+  height: 6px;
+  border-radius: 3px;
+  background: var(--border);
+  overflow: hidden;
+}
+
+.pool-bar > span {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+}
+
+.pool-row .num {
+  text-align: right;
+}
+
+.pool-warning {
+  margin: 6px 0;
+  padding: 8px 10px;
+  border-radius: 6px;
+  border-left: 3px solid var(--loss);
+  background: rgba(255, 255, 255, 0.03);
+}
+
+.form > label.form-top-label {
+  align-self: start;
+  padding-top: 5px;
+}

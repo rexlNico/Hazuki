@@ -84,12 +84,23 @@ struct GameSummary {
     teams: Option<stats::Teams>,
     /// The role played (`TOP`, `JUNGLE`, `MIDDLE`, `BOTTOM`, `UTILITY`).
     position: Option<String>,
+    /// Ranked standing after the game (`Gold II`) and the LP won or lost.
+    rank: Option<String>,
+    lp_change: Option<i64>,
 }
 
 impl GameSummary {
     fn new(r: GameRecord, root: &std::path::Path) -> Self {
         let score = |key: &str| r.my_scores().and_then(|s| s[key].as_i64());
+        let ranked = r
+            .rank_before
+            .as_deref()
+            .zip(r.rank_after.as_deref())
+            .and_then(|(before, after)| rank::change(r.queue_id, before, after))
+            .map(|(now, lp)| (rank::name(now), lp));
         Self {
+            rank: ranked.as_ref().map(|r| r.0.clone()),
+            lp_change: ranked.map(|r| r.1),
             kills: score("kills"),
             deaths: score("deaths"),
             assists: score("assists"),
@@ -140,6 +151,8 @@ struct GameDetail {
     /// The same numbers as on the stats page (for the summary image).
     stats: stats::GameStats,
     teams: Option<stats::Teams>,
+    /// `+18 LP · Gold II` for ranked games once the client counted them.
+    rank_line: Option<String>,
 }
 
 /// Clip files of a record that aren't on this PC.
@@ -383,6 +396,11 @@ async fn get_game(
             missing_clips: missing_clips(&root, &record),
             stats: stats::GameStats::new(&record),
             teams: stats::teams(&record),
+            rank_line: record
+                .rank_before
+                .as_deref()
+                .zip(record.rank_after.as_deref())
+                .and_then(|(b, a)| rank::describe(record.queue_id, b, a)),
             record,
         })
     })
@@ -518,6 +536,46 @@ async fn share_clip(
     let path = blocking(move || clips::share_clip(&ffmpeg, &root, &id, &file, max_mb as u64 * 1_000_000)).await?;
     copy_file_to_clipboard(&path)?;
     Ok(path.display().to_string())
+}
+
+/// Save part of a clip (seconds into the clip) as a new clip.
+#[tauri::command]
+async fn trim_clip(
+    app: tauri::AppHandle,
+    root: State<'_, RecordingsRoot>,
+    ffmpeg: State<'_, FfmpegState>,
+    id: String,
+    file: String,
+    start: f64,
+    end: f64,
+) -> Result<clips::Clip, String> {
+    clip_file(&root.path(), &id, &file)?;
+    let (ffmpeg, root_path) = (ffmpeg.get()?, root.path());
+    let game = id.clone();
+    let clip = blocking(move || clips::trim_clip(&ffmpeg, &root_path, &id, &file, start, end)).await?;
+    auto_upload_clips(&app, &root, &game, std::iter::once(clip.file.as_str()));
+    Ok(clip)
+}
+
+/// Make a GIF of part of a clip and put the file on the clipboard. Returns its size.
+#[tauri::command]
+async fn gif_clip(
+    root: State<'_, RecordingsRoot>,
+    ffmpeg: State<'_, FfmpegState>,
+    id: String,
+    file: String,
+    start: f64,
+    end: f64,
+    height: u32,
+) -> Result<u64, String> {
+    clip_file(&root.path(), &id, &file)?;
+    if ![320, 480, 720].contains(&height) {
+        return Err("invalid GIF size".into());
+    }
+    let (ffmpeg, root) = (ffmpeg.get()?, root.path());
+    let path = blocking(move || clips::gif_clip(&ffmpeg, &root, &id, &file, start, end, height)).await?;
+    copy_file_to_clipboard(&path)?;
+    std::fs::metadata(&path).map(|m| m.len()).map_err(|e| e.to_string())
 }
 
 /// Copy a clip file to the clipboard.
@@ -768,11 +826,11 @@ async fn save_settings(
         if let Some(downloads) = app.try_state::<uploads::Downloads>() {
             downloads.0.set_limit_mbps(settings.cloud.max_download_mbps);
         }
-        // A lower cap may require cleanup right away.
+        // A lower cap or new cleanup rule may require cleanup right away.
         let keep = |game: &str| {
             app.try_state::<Arc<uploads::Uploads>>().is_some_and(|u| u.is_pending(game))
         };
-        let removed = storage::enforce_cap(&settings.recordings_dir, settings.storage.cap_bytes(), &keep)?;
+        let removed = storage::enforce(&settings.recordings_dir, &settings.storage, &keep)?;
         if !removed.is_empty() {
             use tauri::Emitter;
             let _ = app.emit(watcher::EVT_STORAGE_CHANGED, &removed);
@@ -995,12 +1053,31 @@ pub fn run() {
                 media.inspect_err(|e| log::error!("video server failed to start: {e:#}")).ok(),
             ));
 
-            // Apply the storage cap from the last session in the background.
-            let cap = config.storage.cap_bytes();
-            let cleanup_root = root.clone();
-            tauri::async_runtime::spawn_blocking(move || {
-                if let Err(e) = storage::enforce_cap(&cleanup_root, cap, &|_| false) {
-                    log::warn!("startup storage cleanup failed: {e:#}");
+            // Apply the storage limit and cleanup rules now and every hour
+            // (rules go by age, so they apply even without new games).
+            let cleanup_app = app.handle().clone();
+            let cleanup_store = store.clone();
+            tauri::async_runtime::spawn(async move {
+                // Short first wait, so the upload queue is loaded and its games kept.
+                let mut wait = Duration::from_secs(20);
+                loop {
+                    tokio::time::sleep(wait).await;
+                    wait = Duration::from_secs(60 * 60);
+                    let (app, settings) = (cleanup_app.clone(), cleanup_store.get());
+                    let _ = tauri::async_runtime::spawn_blocking(move || {
+                        let keep = |game: &str| {
+                            app.try_state::<Arc<uploads::Uploads>>().is_some_and(|u| u.is_pending(game))
+                        };
+                        match storage::enforce(&settings.recordings_dir, &settings.storage, &keep) {
+                            Ok(removed) if !removed.is_empty() => {
+                                use tauri::Emitter;
+                                let _ = app.emit(watcher::EVT_STORAGE_CHANGED, &removed);
+                            }
+                            Ok(_) => {}
+                            Err(e) => log::warn!("storage cleanup failed: {e:#}"),
+                        }
+                    })
+                    .await;
                 }
             });
 
@@ -1119,6 +1196,8 @@ pub fn run() {
             test_cloud,
             game_stats,
             share_clip,
+            trim_clip,
+            gif_clip,
             copy_clip,
             open_log_folder,
             report_problem

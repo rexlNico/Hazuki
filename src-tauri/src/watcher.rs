@@ -43,6 +43,20 @@ pub const EVT_GAME_SAVED: &str = "hazuki://game-saved";
 pub const EVT_CLIPS_READY: &str = "hazuki://clips-ready";
 pub const EVT_STORAGE_CHANGED: &str = "hazuki://storage-changed";
 
+/// Below this much free space on the recordings drive, warn when a game starts.
+const LOW_DISK_BYTES: u64 = 10 * 1024 * 1024 * 1024;
+/// A video smaller than this after a game is as good as missing.
+const MIN_VIDEO_BYTES: u64 = 256 * 1024;
+/// The client often updates LP a little after the end-of-game screen; look
+/// again after these waits.
+const RANK_RETRIES: [Duration; 5] = [
+    Duration::from_secs(20),
+    Duration::from_secs(40),
+    Duration::from_secs(60),
+    Duration::from_secs(120),
+    Duration::from_secs(240),
+];
+
 const IN_GAME_PHASES: &[&str] = &["GameStart", "InProgress", "Reconnect"];
 
 pub fn is_in_game_phase(phase: &str) -> bool {
@@ -280,12 +294,31 @@ impl Watcher {
         );
 
         if let Some(lcu) = &self.lcu {
-            record.rank_before = lcu.ranked_stats().await.ok().filter(|r| !r.is_empty());
+            match lcu.ranked_stats().await {
+                Ok(standing) => {
+                    log::info!("ranked standing: placed in {} queue(s)", standing.len());
+                    // Kept empty for ranked games too, so the game that ends
+                    // placements still gets its standing afterwards.
+                    record.rank_before = (!standing.is_empty() || mode == settings::Mode::Ranked).then_some(standing);
+                }
+                Err(e) => log::warn!("ranked standing unavailable: {e:#}"),
+            }
         }
-        let root = config.recordings_dir;
+        let root = config.recordings_dir.clone();
         let dir = record.dir(&root);
         if let Err(e) = std::fs::create_dir_all(&dir) {
             log::error!("cannot create {}: {e:#}", dir.display());
+        }
+        if let Some(free) = storage::free_space(&root).filter(|f| *f < LOW_DISK_BYTES) {
+            desktop::warn(
+                &self.app,
+                &config,
+                "Low disk space",
+                &format!(
+                    "Only {:.1} GB free on the recordings drive. The recording stops if it fills up.",
+                    free as f64 / 1024f64.powi(3)
+                ),
+            );
         }
         let mut game = ActiveGame {
             record,
@@ -321,7 +354,7 @@ impl Watcher {
             }
             Err(e) => {
                 log::error!("recorder failed to start: {e:#}");
-                desktop::notify(
+                desktop::warn(
                     &self.app,
                     &config,
                     "Recording failed",
@@ -392,6 +425,7 @@ impl Watcher {
         if let Err(e) = tokio::task::block_in_place(|| self.recorder.lock().unwrap().stop()) {
             log::error!("recorder failed to stop: {e:#}");
         }
+        self.check_video(&game);
         game.record.ended_at = Some(Utc::now());
         // Save immediately so a crash while waiting for stats loses nothing.
         if let Err(e) = game.record.save(&game.root) {
@@ -427,6 +461,13 @@ impl Watcher {
         {
             wait.record.rank_after = Some(after);
         }
+        let ranked = settings::mode_of(wait.record.queue_id, wait.record.game_mode.as_deref()) == settings::Mode::Ranked;
+        if ranked
+            && wait.record.rank_after.is_none()
+            && let (Some(lcu), Some(before)) = (&self.lcu, &wait.record.rank_before)
+        {
+            self.follow_up_rank(lcu.clone(), &wait.record, before.clone(), wait.root.clone());
+        }
         match wait.record.save(&wait.root) {
             Ok(path) => {
                 log::info!("game saved: {}", path.display());
@@ -436,6 +477,60 @@ impl Watcher {
             Err(e) => log::error!("failed to save game record: {e:#}"),
         }
         State::Idle
+    }
+
+    /// Warn when a game ends without a usable video.
+    fn check_video(&self, game: &ActiveGame) {
+        let config = self.settings.get();
+        let (title, body) = match &game.record.video_file {
+            Some(file) => {
+                let size = std::fs::metadata(game.record.dir(&game.root).join(file)).map_or(0, |m| m.len());
+                if size >= MIN_VIDEO_BYTES {
+                    return;
+                }
+                ("Recording missing", "The game was saved, but its video file is empty or missing. Check the log for details.")
+            }
+            // A failed start already warned.
+            None if game.start_attempted => return,
+            None => ("Game not recorded", "The game ended before the recording started."),
+        };
+        desktop::warn(&self.app, &config, title, body);
+    }
+
+    /// Ask the client for the ranked standing again until it has counted the
+    /// game, then save it and say how much LP it was.
+    fn follow_up_rank(&self, lcu: LcuClient, record: &GameRecord, before: Vec<crate::rank::RankEntry>, root: PathBuf) {
+        let (app, settings, id, queue) = (self.app.clone(), self.settings.clone(), record.id.clone(), record.queue_id);
+        tauri::async_runtime::spawn(async move {
+            for wait in RANK_RETRIES {
+                tokio::time::sleep(wait).await;
+                let Ok(after) = lcu.ranked_stats().await else { continue };
+                if !crate::rank::changed(&before, &after) {
+                    continue;
+                }
+                let line = crate::rank::describe(queue, &before, &after);
+                let (save_root, save_id) = (root.clone(), id.clone());
+                let saved = tauri::async_runtime::spawn_blocking(move || {
+                    clips::update_record(&save_root, &save_id, |r| {
+                        r.rank_after = Some(after);
+                        Ok(())
+                    })
+                })
+                .await;
+                match saved {
+                    Ok(Ok(())) => {
+                        let _ = app.emit(EVT_GAME_SAVED, &id);
+                        if let Some(line) = line {
+                            desktop::notify(&app, &settings.get(), "Ranked", &line);
+                        }
+                    }
+                    Ok(Err(e)) => log::warn!("could not save rank of {id}: {e:#}"),
+                    Err(e) => log::warn!("could not save rank of {id}: {e}"),
+                }
+                return;
+            }
+            log::info!("ranked standing of {id} did not update in time");
+        });
     }
 
     /// After a game is saved: cut highlight clips, then enforce the storage
@@ -450,6 +545,11 @@ impl Watcher {
             _ => format!("Game saved{}", champ_suffix(record)),
         };
         let highlight_count = crate::highlights::highlights(record).len();
+        let rank_line = record
+            .rank_before
+            .as_deref()
+            .zip(record.rank_after.as_deref())
+            .and_then(|(b, a)| crate::rank::describe(record.queue_id, b, a));
         tauri::async_runtime::spawn_blocking(move || {
             // Highlight clips are only cut on request (button in the game view);
             // hotkey clips were explicitly asked for during the game.
@@ -490,13 +590,14 @@ impl Watcher {
                 }
             }
             let plural = |n: usize, word: &str| format!("{n} {word}{}", if n == 1 { "" } else { "s" });
-            let mut body = plural(highlight_count, "highlight");
+            let mut body = rank_line.map(|l| format!("{l} · ")).unwrap_or_default();
+            body += &plural(highlight_count, "highlight");
             if hotkey_clips > 0 {
                 body += &format!(" · {}", plural(hotkey_clips, "hotkey clip"));
             }
             desktop::notify(&app, &config, &title, &body);
             let keep = |game: &str| uploads.as_ref().is_some_and(|u| u.is_pending(game));
-            match storage::enforce_cap(&root, config.storage.cap_bytes(), &keep) {
+            match storage::enforce(&root, &config.storage, &keep) {
                 Ok(removed) if !removed.is_empty() => {
                     let _ = app.emit(EVT_STORAGE_CHANGED, &removed);
                 }

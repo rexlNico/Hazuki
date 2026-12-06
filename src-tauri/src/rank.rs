@@ -60,6 +60,67 @@ pub fn changed(before: &[RankEntry], after: &[RankEntry]) -> bool {
     })
 }
 
+const TIERS: [&str; 10] =
+    ["IRON", "BRONZE", "SILVER", "GOLD", "PLATINUM", "EMERALD", "DIAMOND", "MASTER", "GRANDMASTER", "CHALLENGER"];
+/// Master and above have no divisions; LP just keeps counting.
+const APEX: usize = 7;
+
+/// Standing on one LP scale (400 per tier, 100 per division), like the
+/// stats page's chart, so promotions count as LP too.
+pub fn score(r: &RankEntry) -> Option<i64> {
+    let tier = TIERS.iter().position(|t| t.eq_ignore_ascii_case(&r.tier))?;
+    if tier >= APEX {
+        return Some(APEX as i64 * 400 + r.lp);
+    }
+    let div = match r.division.as_str() {
+        "I" => 3,
+        "II" => 2,
+        "III" => 1,
+        _ => 0,
+    };
+    Some(tier as i64 * 400 + div * 100 + r.lp)
+}
+
+/// The ranked queue a game counts for.
+fn queue_type(queue_id: Option<i64>) -> Option<&'static str> {
+    match queue_id? {
+        420 => Some("RANKED_SOLO_5x5"),
+        440 => Some("RANKED_FLEX_SR"),
+        _ => None,
+    }
+}
+
+/// The game's queue after it, and the LP won (+) or lost (-).
+pub fn change<'a>(queue_id: Option<i64>, before: &[RankEntry], after: &'a [RankEntry]) -> Option<(&'a RankEntry, i64)> {
+    let games = |r: &RankEntry| r.wins + r.losses;
+    let a = match queue_type(queue_id) {
+        Some(q) => after.iter().find(|a| a.queue_type == q)?,
+        // Unknown queue: the one whose game count moved.
+        None => after.iter().find(|a| before.iter().any(|b| b.queue_type == a.queue_type && games(b) != games(a)))?,
+    };
+    let b = before.iter().find(|b| b.queue_type == a.queue_type)?;
+    if games(a) == games(b) {
+        return None;
+    }
+    Some((a, score(a)? - score(b)?))
+}
+
+/// `Gold II` / `Master`.
+pub fn name(r: &RankEntry) -> String {
+    let mut tier = r.tier.to_lowercase();
+    if let Some(first) = tier.get_mut(0..1) {
+        first.make_ascii_uppercase();
+    }
+    if r.division.is_empty() { tier } else { format!("{tier} {}", r.division) }
+}
+
+/// `+18 LP · Gold II`, once the client has the standing after the game.
+pub fn describe(queue_id: Option<i64>, before: &[RankEntry], after: &[RankEntry]) -> Option<String> {
+    let (now, lp) = change(queue_id, before, after)?;
+    let sign = if lp > 0 { "+" } else if lp < 0 { "−" } else { "±" };
+    Some(format!("{sign}{} LP · {}", lp.abs(), name(now)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -84,5 +145,26 @@ mod tests {
         assert!(!changed(&r, &after));
         after[0].wins += 1;
         assert!(changed(&r, &after));
+    }
+
+    #[test]
+    fn lp_change_counts_promotions() {
+        let entry = |tier: &str, division: &str, lp: i64, wins: i64| RankEntry {
+            queue_type: "RANKED_SOLO_5x5".into(),
+            tier: tier.into(),
+            division: division.into(),
+            lp,
+            wins,
+            losses: 5,
+        };
+        let before = [entry("GOLD", "I", 90, 10)];
+        let after = [entry("PLATINUM", "IV", 8, 11)];
+        let (now, lp) = change(Some(420), &before, &after).unwrap();
+        assert_eq!((name(now).as_str(), lp), ("Platinum IV", 18));
+        // Flex game: the solo queue entry is not it.
+        assert!(change(Some(440), &before, &after).is_none());
+        // Not updated yet.
+        assert!(change(Some(420), &before, &before).is_none());
+        assert_eq!(change(None, &before, &after).map(|c| c.1), Some(18));
     }
 }

@@ -10,6 +10,7 @@ use serde::Serialize;
 
 use crate::clips;
 use crate::session::{GameRecord, RECORD_FILE};
+use crate::settings::{CleanupRules, StorageSettings};
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -146,6 +147,47 @@ pub fn enforce_cap(root: &Path, cap_bytes: Option<u64>, keep: &dyn Fn(&str) -> b
     Ok(doomed)
 }
 
+/// The game's recording is past the age its kind of game is kept for.
+fn expired(r: &GameRecord, rules: &CleanupRules, now: chrono::DateTime<chrono::Utc>) -> bool {
+    let mode = crate::settings::mode_of(r.queue_id, r.game_mode.as_deref());
+    let Some(days) = rules.days_for(mode) else { return false };
+    let marked = !r.clips.is_empty() || !r.markers.is_empty() || !r.notes.trim().is_empty() || !r.bookmarks.is_empty();
+    !(rules.keep_marked && marked) && now - r.started_at >= chrono::Duration::days(days.into())
+}
+
+/// Delete recordings that are older than the cleanup rules allow.
+pub fn apply_rules(root: &Path, rules: &CleanupRules, keep: &dyn Fn(&str) -> bool) -> Vec<String> {
+    if !rules.any() {
+        return Vec::new();
+    }
+    let now = chrono::Utc::now();
+    let doomed: Vec<String> = load_entries(root)
+        .into_iter()
+        .filter(|e| e.video_bytes > 0 && !e.record.favorite && !e.record.recently_downloaded())
+        .filter(|e| expired(&e.record, rules, now) && !keep(&e.record.id))
+        .map(|e| e.record.id)
+        .collect();
+    let mut removed = Vec::new();
+    for id in doomed {
+        match delete_recording(root, &id) {
+            Ok(()) => removed.push(id),
+            Err(e) => log::warn!("cleanup of {id} failed: {e:#}"),
+        }
+    }
+    if !removed.is_empty() {
+        log::info!("cleanup rules removed {} recording(s)", removed.len());
+    }
+    removed
+}
+
+/// Cleanup rules, then the storage limit. Returns every game whose recording
+/// was removed.
+pub fn enforce(root: &Path, storage: &StorageSettings, keep: &dyn Fn(&str) -> bool) -> Result<Vec<String>> {
+    let mut removed = apply_rules(root, &storage.cleanup, keep);
+    removed.extend(enforce_cap(root, storage.cap_bytes(), keep)?);
+    Ok(removed)
+}
+
 /// Remove a game's full recording but keep its data and clips.
 /// Per-game folder with audio-only copies of the recording's tracks.
 pub const AUDIO_CACHE_DIR: &str = "audio";
@@ -204,6 +246,27 @@ mod tests {
         ];
         // 40 total, cap 20 → remove 20 bytes: b then c.
         assert_eq!(plan_cleanup(entries, 20), ["b", "c"]);
+    }
+
+    #[test]
+    fn rules_delete_by_mode_and_age() {
+        let mut rules = CleanupRules::default();
+        rules.days.insert("aram".into(), 3);
+        let now = at(10);
+        let game = |queue: i64, day: u32| {
+            let mut r = GameRecord::new(&serde_json::json!({}));
+            r.queue_id = Some(queue);
+            r.started_at = at(day);
+            r
+        };
+        assert!(expired(&game(450, 6), &rules, now));
+        assert!(!expired(&game(450, 8), &rules, now)); // too recent
+        assert!(!expired(&game(420, 1), &rules, now)); // ranked has no rule
+        let mut marked = game(450, 1);
+        marked.notes = "good fight".into();
+        assert!(!expired(&marked, &rules, now));
+        rules.keep_marked = false;
+        assert!(expired(&marked, &rules, now));
     }
 
     #[test]

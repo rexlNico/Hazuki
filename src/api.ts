@@ -45,6 +45,9 @@ export interface GameSummary {
   teams: Teams | null;
   /** TOP | JUNGLE | MIDDLE | BOTTOM | UTILITY */
   position: string | null;
+  /** Ranked standing after the game ("Gold II") and LP won or lost. */
+  rank: string | null;
+  lpChange: number | null;
 }
 
 export type MomentKind = "kill" | "multikill" | "death" | "assist" | "objective";
@@ -185,6 +188,8 @@ export interface GameDetail {
   /** The same numbers as on the stats page. */
   stats: GameStats;
   teams: Teams | null;
+  /** "+18 LP · Gold II" for ranked games once the client counted them. */
+  rankLine: string | null;
 }
 
 export interface GameStats {
@@ -203,6 +208,10 @@ export interface GameStats {
   damage: number | null;
   gold: number | null;
   vision: number | null;
+  /** From the end-of-game stats only. */
+  wardsPlaced: number | null;
+  wardsKilled: number | null;
+  controlWards: number | null;
   /** Final inventory item ids (no consumables or trinket). */
   items: number[];
   /** TOP | JUNGLE | MIDDLE | BOTTOM | UTILITY */
@@ -334,6 +343,13 @@ export interface UploadedFile {
   uploadedAt: string;
 }
 
+/** Age limits for recordings by kind of game (mode key → days; 0 or missing keeps them). */
+export interface CleanupRules {
+  days: Partial<Record<string, number>>;
+  /** Keep games with clips, markers or notes. */
+  keepMarked: boolean;
+}
+
 export interface Settings {
   recordingsDir: string;
   video: { width: number; height: number; fps: number; bitrateKbps: number; skipLoadingScreen: boolean };
@@ -348,9 +364,11 @@ export interface Settings {
     custom: boolean;
     other: boolean;
   };
-  storage: { maxRecordingsGb: number; shrinkAfterDays?: number };
+  storage: { maxRecordingsGb: number; shrinkAfterDays?: number; cleanup?: CleanupRules };
   hotkey: { enabled: boolean; shortcut: string; seconds: number; markerShortcut?: string };
   notifications: boolean;
+  /** Problems (recording failed, low disk, missing video), shown even with notifications off. */
+  warnings?: boolean;
   launchAtStartup: boolean;
   /** Look for updates at start and every few hours. */
   autoUpdateCheck: boolean;
@@ -557,6 +575,14 @@ export const exportClip = (args: {
 /** Make a size-limited copy for Discord and put it on the clipboard. Returns its path. */
 export const shareClip = (id: string, file: string, maxMb: number) =>
   invoke<string>("share_clip", { id, file, maxMb });
+/** Save part of a clip (seconds into the clip) as a new clip. */
+export const trimClip = (id: string, file: string, start: number, end: number) =>
+  invoke<Clip>("trim_clip", { id, file, start, end });
+/** Make a GIF of part of a clip and put it on the clipboard. Returns its size in bytes. */
+export const gifClip = (id: string, file: string, start: number, end: number, height: number) =>
+  invoke<number>("gif_clip", { id, file, start, end, height });
+/** Longest GIF, in seconds (matches the backend). */
+export const GIF_MAX_SECONDS = 15;
 export const copyClip = (id: string, file: string) => invoke<void>("copy_clip", { id, file });
 export const gameStats = () => invoke<GameStats[]>("game_stats");
 /** Save a PNG to Pictures\Hazuki (and show it); returns the path. */

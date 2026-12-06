@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { ChampionPoolCard, VisionCard } from "./StatsExtras";
 import { ArrowUpRight } from "lucide-react";
 import { ChampionIcon, ItemIcon } from "./Icons";
 import { ActivityBars, GameBars, PercentLine, RankLine, type Bar, type LinePoint, type RankPoint, type StackDay } from "./Charts";
@@ -1188,6 +1189,8 @@ export default function StatsPage({ onOpenGame }: { onOpenGame: (id: string) => 
                   </ul>
                 </section>
               )}
+              <VisionCard games={games} />
+              <ChampionPoolCard played={played} onPick={(c) => setChampion(champion === c ? "all" : c)} />
             </div>
           </div>
         </>

@@ -129,7 +129,7 @@ export default function GameView({ id, onBack }: { id: string; onBack: () => voi
 /** Matches `storage::KEEP_DOWNLOADED_DAYS`. */
 const KEEP_DOWNLOADED_DAYS = 7;
 
-function GameTitle({ detail: { record: r } }: { detail: GameDetail }) {
+function GameTitle({ detail: { record: r, rankLine } }: { detail: GameDetail }) {
   return (
     <div className="game-title">
       <ChampionIcon name={r.champion} size={40} />
@@ -140,6 +140,11 @@ function GameTitle({ detail: { record: r } }: { detail: GameDetail }) {
       <span className="muted">
         {queueName(r.queueId)} · {new Date(r.startedAt).toLocaleString()}
       </span>
+      {rankLine && (
+        <span className={`pill lp-tag ${rankLine.startsWith("+") ? "win" : rankLine.startsWith("−") ? "loss" : ""}`}>
+          {rankLine}
+        </span>
+      )}
       {r.downloadedAt && !r.videoRemoved && Date.now() - Date.parse(r.downloadedAt) < KEEP_DOWNLOADED_DAYS * 86_400_000 && (
         <span className="pill" title="Downloaded from the cloud: storage cleanup leaves it alone for a week">
           Kept until{" "}
@@ -1181,6 +1186,9 @@ function StatsPanel({ detail: { record: r } }: { detail: GameDetail }) {
     ["Damage to champions", fmt(s?.TOTAL_DAMAGE_DEALT_TO_CHAMPIONS)],
     ["Damage taken", fmt(s?.TOTAL_DAMAGE_TAKEN)],
     ["Vision score", fmt(s?.VISION_SCORE ?? scores.wardScore)],
+    ...(s?.WARD_PLACED != null
+      ? ([["Wards placed / cleared", `${fmt(s.WARD_PLACED)} / ${fmt(s?.WARD_KILLED)}`], ["Control wards bought", fmt(s?.VISION_WARDS_BOUGHT_IN_GAME)]] as [string, string][])
+      : []),
     ["Level", String(me?.level ?? s?.LEVEL ?? "—")],
     ["Duration", lengthSec ? formatTime(lengthSec) : "—"],
   ];

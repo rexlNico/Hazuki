@@ -19,6 +19,7 @@ import {
   storageUsage,
   TRACK_DEFAULTS,
   type AudioDevice,
+  type CleanupRules,
   type Settings,
   type ViewDefaults,
   type StorageUsage,
@@ -45,6 +46,9 @@ const MODES: [keyof Settings["modes"], string][] = [
   ["custom", "Custom games"],
   ["other", "Rotating & other modes"],
 ];
+
+/** Choices for "delete recordings after" (0 = keep). */
+const CLEANUP_DAYS = [0, 1, 3, 7, 14, 30, 60, 90];
 
 type Category = "recording" | "hotkeys" | "storage" | "cloud" | "views" | "app";
 
@@ -151,6 +155,10 @@ export default function SettingsPage({ recording }: { recording: boolean }) {
     const dir = await open({ directory: true, defaultPath: draft.recordingsDir, title: "Recordings folder" });
     if (typeof dir === "string") update((s) => ({ ...s, recordingsDir: dir }));
   };
+
+  const cleanup: CleanupRules = draft.storage.cleanup ?? { days: {}, keepMarked: true };
+  const setCleanup = (fn: (c: CleanupRules) => CleanupRules) =>
+    update((s) => ({ ...s, storage: { ...s.storage, cleanup: fn(s.storage.cleanup ?? { days: {}, keepMarked: true }) } }));
 
   const resKey = `${draft.video.width}x${draft.video.height}`;
   const capBytes = draft.storage.maxRecordingsGb * 1024 ** 3;
@@ -426,6 +434,14 @@ export default function SettingsPage({ recording }: { recording: boolean }) {
                 <label>
                   <input
                     type="checkbox"
+                    checked={draft.warnings ?? true}
+                    onChange={(e) => update((s) => ({ ...s, warnings: e.target.checked }))}
+                  />
+                  Warn me about problems (recording failed, low disk space, missing video), even with notifications off
+                </label>
+                <label>
+                  <input
+                    type="checkbox"
                     checked={draft.autoUpdateCheck}
                     onChange={(e) => update((s) => ({ ...s, autoUpdateCheck: e.target.checked }))}
                   />
@@ -508,6 +524,43 @@ export default function SettingsPage({ recording }: { recording: boolean }) {
                   Re-encodes older recordings to 720p and 30 fps (usually a quarter of the size or less) so you can keep more
                   of them before the limit deletes any. Runs in the background, never during a game. Favourites are left
                   alone.
+                </p>
+
+                <label className="form-top-label">Delete recordings</label>
+                <div className="cleanup-rules">
+                  {MODES.map(([key, name]) => {
+                    const days = cleanup.days[key] ?? 0;
+                    const options = CLEANUP_DAYS.includes(days) ? CLEANUP_DAYS : [...CLEANUP_DAYS, days].sort((a, b) => a - b);
+                    return (
+                      <div key={key} className="cleanup-rule">
+                        <span>{name}</span>
+                        <select
+                          className={`input ${days > 0 ? "" : "muted"}`}
+                          value={days}
+                          onChange={(e) => setCleanup((c) => ({ ...c, days: { ...c.days, [key]: Number(e.target.value) } }))}
+                        >
+                          {options.map((d) => (
+                            <option key={d} value={d}>
+                              {d === 0 ? "Keep" : `after ${d} day${d === 1 ? "" : "s"}`}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    );
+                  })}
+                  <label className="check-inline small">
+                    <input
+                      type="checkbox"
+                      checked={cleanup.keepMarked}
+                      onChange={(e) => setCleanup((c) => ({ ...c, keepMarked: e.target.checked }))}
+                    />
+                    Keep games with clips, markers or notes
+                  </label>
+                </div>
+                <span />
+                <p className="muted small">
+                  Deletes only the video. The game's stats and clips stay, and favourites and recordings you downloaded
+                  in the last 7 days are never deleted. Checked every hour and after each game.
                 </p>
               </div>
 

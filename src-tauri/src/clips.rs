@@ -292,6 +292,81 @@ pub fn share_clip(ffmpeg: &Ffmpeg, root: &Path, id: &str, file: &str, max_bytes:
     Ok(output)
 }
 
+/// A clip of the game with its file checked to be on disk.
+fn existing_clip(root: &Path, id: &str, file: &str) -> Result<(Clip, PathBuf)> {
+    if file.contains(['/', '\\']) || file.contains("..") {
+        bail!("invalid clip file name");
+    }
+    let record = crate::session::load(root, id)?;
+    let clip = record.clips.iter().find(|c| c.file == file).context("clip not found")?.clone();
+    let source = clips_dir(root, id).join(file);
+    if !source.is_file() {
+        bail!("clip file is missing");
+    }
+    Ok((clip, source))
+}
+
+/// `start..end` (seconds into the clip) is a usable part of a clip that long.
+fn valid_part(start: f64, end: f64, length: f64) -> bool {
+    start.is_finite() && end.is_finite() && start >= 0.0 && end - start >= 0.5 && end <= length + 0.5
+}
+
+/// Save `start..end` of a clip (seconds into the clip) as a new clip.
+pub fn trim_clip(ffmpeg: &Ffmpeg, root: &Path, id: &str, file: &str, start: f64, end: f64) -> Result<Clip> {
+    let (clip, source) = existing_clip(root, id, file)?;
+    if !valid_part(start, end, clip.end - clip.start) {
+        bail!("invalid trim range");
+    }
+    let label = format!("{} (trimmed)", clip.label.trim_end_matches(" (trimmed)"));
+    let stamp = Utc::now().format("%H%M%S");
+    let out = format!("edit-{stamp}-{}.mp4", slug(&label));
+    // Track 0 of a clip is its sound (all tracks mixed, or the chosen mix).
+    ffmpeg.export(&source, start, end, &AudioMap::Track(0), None, &clips_dir(root, id).join(&out))?;
+    let trimmed = Clip {
+        file: out,
+        label,
+        kind: ClipKind::Manual,
+        start: clip.start + start,
+        end: clip.start + end,
+        created_at: Utc::now(),
+    };
+    let saved = trimmed.clone();
+    update_record(root, id, move |r| {
+        r.clips.push(saved);
+        Ok(())
+    })?;
+    Ok(trimmed)
+}
+
+/// Longest GIF export, in seconds (GIFs get big quickly).
+pub const GIF_MAX_SECONDS: f64 = 15.0;
+
+/// Make a GIF of `start..end` of a clip in `clips/share/`.
+pub fn gif_clip(ffmpeg: &Ffmpeg, root: &Path, id: &str, file: &str, start: f64, end: f64, height: u32) -> Result<PathBuf> {
+    let (clip, source) = existing_clip(root, id, file)?;
+    if !valid_part(start, end, clip.end - clip.start) {
+        bail!("invalid GIF range");
+    }
+    if end - start > GIF_MAX_SECONDS + 0.05 {
+        bail!("a GIF can be at most {GIF_MAX_SECONDS:.0} seconds; make it shorter");
+    }
+    let fps = if height > 480 { 15 } else { 12 };
+    let out_dir = clips_dir(root, id).join(SHARE_DIR);
+    std::fs::create_dir_all(&out_dir)?;
+    let stem = file.strip_suffix(".mp4").unwrap_or(file);
+    let output = out_dir.join(format!("{stem}-{:.0}-{:.0}-{height}p.gif", start * 10.0, end * 10.0));
+    if output.is_file() {
+        return Ok(output);
+    }
+    let tmp = output.with_extension("part.gif");
+    if let Err(e) = ffmpeg.gif(&source, start, end, height, fps, &tmp) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    std::fs::rename(&tmp, &output)?;
+    Ok(output)
+}
+
 /// `03-double-kill.mp4` + 10 MB → `03-double-kill-10mb.mp4`.
 fn share_name(file: &str, max_bytes: u64) -> String {
     let stem = file.strip_suffix(".mp4").unwrap_or(file);

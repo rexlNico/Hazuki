@@ -111,6 +111,15 @@ fn montage_graph(parts: &[MontagePart], width: u32, height: u32, fps: u32, fade:
     graph
 }
 
+/// Scale, then build one palette for the whole GIF and dither with it
+/// (much better colours than the default 256-colour web palette). Only the
+/// changed area of each frame is stored.
+fn gif_graph(height: u32, fps: u32) -> String {
+    format!(
+        "[0:v:0]fps={fps},scale=-2:'min({height},ih)':flags=lanczos,split[a][b];[a]palettegen=max_colors=128:stats_mode=diff[p];[b][p]paletteuse=dither=bayer:bayer_scale=5:diff_mode=rectangle"
+    )
+}
+
 pub struct Ffmpeg {
     exe: PathBuf,
     encoder: OnceLock<&'static str>,
@@ -189,6 +198,20 @@ impl Ffmpeg {
             cmd.creation_flags(CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS);
         }
         cmd
+    }
+
+    /// Animated GIF of `start..end` with its own colour palette, at most
+    /// `height` pixels high and `fps` frames per second.
+    pub fn gif(&self, input: &Path, start: f64, end: f64, height: u32, fps: u32, output: &Path) -> Result<()> {
+        let mut cmd = self.command();
+        cmd.args(["-ss", &format!("{start:.3}")])
+            .arg("-i")
+            .arg(input)
+            .args(["-t", &format!("{:.3}", end - start)])
+            .args(["-filter_complex", &gif_graph(height, fps)])
+            .args(["-loop", "0"])
+            .arg(output);
+        self.run(cmd)
     }
 
     /// Container duration in seconds.

@@ -28,6 +28,10 @@ pub struct GameStats {
     pub damage: Option<f64>,
     pub gold: Option<f64>,
     pub vision: Option<f64>,
+    /// Wards placed / destroyed and control wards bought (end-of-game stats only).
+    pub wards_placed: Option<i64>,
+    pub wards_killed: Option<i64>,
+    pub control_wards: Option<i64>,
     /// Final inventory (no consumables or trinket).
     pub items: Vec<u32>,
     /// `TOP`, `JUNGLE`, `MIDDLE`, `BOTTOM`, `UTILITY` when the game has roles.
@@ -89,6 +93,9 @@ impl GameStats {
             damage: eog_num("TOTAL_DAMAGE_DEALT_TO_CHAMPIONS"),
             gold: eog_num("GOLD_EARNED"),
             vision: eog_num("VISION_SCORE").or_else(|| me?["scores"]["wardScore"].as_f64()),
+            wards_placed: eog_num("WARD_PLACED").map(|v| v as i64),
+            wards_killed: eog_num("WARD_KILLED").map(|v| v as i64),
+            control_wards: eog_num("VISION_WARDS_BOUGHT_IN_GAME").map(|v| v as i64),
             items: me.map(|p| final_items(&p["items"])).unwrap_or_default(),
             position: None,
             opponent: None,
