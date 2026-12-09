@@ -1,6 +1,6 @@
 import { useEffect, useState, type RefObject } from "react";
 import { ImagePlay, LoaderCircle, Scissors } from "lucide-react";
-import { formatBytes, gifClip, GIF_MAX_SECONDS, trimClip } from "../api";
+import { formatBytes, gifClip, GIF_MAX_SECONDS, MAX_CLIP_LABEL, trimClip } from "../api";
 import { isTyping } from "./VideoPlayer";
 
 /** Height, label, and roughly how many MB a second of game footage takes. */
@@ -36,6 +36,7 @@ function loadGifSize() {
 export default function ClipTrim({
   game,
   file,
+  label,
   length,
   videoRef,
   onSaved,
@@ -44,6 +45,8 @@ export default function ClipTrim({
 }: {
   game: string;
   file: string;
+  /** Name of the clip being trimmed. */
+  label: string;
   /** Clip length in seconds. */
   length: number;
   videoRef: RefObject<HTMLVideoElement | null>;
@@ -56,6 +59,9 @@ export default function ClipTrim({
   const [busy, setBusy] = useState<"trim" | "gif" | null>(null);
   const [gifSize, setGifSize] = useState(loadGifSize);
   const [now, setNow] = useState(0);
+  /** Name for the saved part; empty = "<clip name> (trimmed)". */
+  const [name, setName] = useState("");
+  const defaultName = `${label.replace(/ \(trimmed\)$/, "")} (trimmed)`;
 
   const trimmed = from > 0.05 || to < length - 0.05;
   const part = to - from;
@@ -112,7 +118,8 @@ export default function ClipTrim({
 
   const saveTrim = () =>
     run("trim", async () => {
-      const clip = await trimClip(game, file, from, to);
+      const clip = await trimClip(game, file, from, to, name);
+      setName("");
       onNotice(`Saved “${clip.label}” (${Math.round(part)}s).`);
       onSaved();
     });
@@ -158,6 +165,20 @@ export default function ClipTrim({
           </button>
         )}
         <span className="trim-spacer" />
+        <input
+          className="input small trim-name"
+          value={name}
+          placeholder={defaultName}
+          maxLength={MAX_CLIP_LABEL}
+          aria-label="Name of the saved part"
+          title="Name of the saved part"
+          disabled={!trimmed}
+          onChange={(e) => setName(e.target.value)}
+          onKeyDown={(e) => {
+            e.stopPropagation();
+            if (e.key === "Enter" && trimmed && busy === null) saveTrim();
+          }}
+        />
         <button
           className="btn small"
           disabled={!trimmed || busy !== null}

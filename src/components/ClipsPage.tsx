@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ChevronDown, ChevronRight, Clapperboard, Copy, ExternalLink, FolderOpen, LoaderCircle, Send, Trash2 } from "lucide-react";
+import { ChevronDown, ChevronRight, Clapperboard, Copy, ExternalLink, FolderOpen, LoaderCircle, Pencil, Send, Trash2 } from "lucide-react";
 import { ChampionIcon } from "./Icons";
 import Thumb from "./Thumb";
 import VideoPlayer from "./VideoPlayer";
 import ClipTrim from "./ClipTrim";
+import ClipName from "./ClipName";
 import CloudButton from "./CloudButton";
 import { uploadOf, useCloudEnabled, useDownloads, useUploads } from "../uploads";
 import {
@@ -23,6 +24,7 @@ import {
   onGameSaved,
   openClip,
   queueName,
+  renameClip,
   revealClip,
   shareClip,
   uploadClip,
@@ -97,6 +99,8 @@ export default function ClipsPage({ onOpenGame }: { onOpenGame: (id: string) => 
   const [notice, setNotice] = useState<string | null>(null);
   const [shareMenu, setShareMenu] = useState<string | null>(null);
   const [sharing, setSharing] = useState<string | null>(null);
+  /** Clip (key) whose name is being edited. */
+  const [renaming, setRenaming] = useState<string | null>(null);
   const [montages, setMontages] = useState<Montage[]>([]);
   /** Montage picking: clip keys in the order they were picked. */
   const [picking, setPicking] = useState(false);
@@ -311,11 +315,26 @@ export default function ClipsPage({ onOpenGame }: { onOpenGame: (id: string) => 
         )}
         {withGame && <ResultBar game={group.game} />}
         <Thumb id={id} clip={clip.file} width={withGame ? 88 : 80} />
+        {renaming === key ? (
+          <span className="clip-main">
+            <ClipName
+              label={clip.label}
+              onSave={(label) =>
+                act(async () => {
+                  await renameClip(id, clip.file, label);
+                  reload();
+                })
+              }
+              onClose={() => setRenaming(null)}
+            />
+          </span>
+        ) : (
         <button
           className="clip-main"
           onClick={() => !remote && setPlaying(key)}
+          onDoubleClick={() => setRenaming(key)}
           disabled={remote}
-          title={remote ? "Only in the cloud — download it to play" : "Play"}
+          title={remote ? "Only in the cloud — download it to play" : "Play (double-click to rename)"}
         >
           <span className="clip-label">{clip.label}</span>
           <span className="muted small clip-meta" title={withGame ? `${group.game.champion ?? "Unknown"} · ${gameLine(group.game)}` : undefined}>
@@ -324,7 +343,11 @@ export default function ClipsPage({ onOpenGame }: { onOpenGame: (id: string) => 
             {remote && " · only in cloud"}
           </span>
         </button>
+        )}
         <span className="clip-actions">
+          <button className="icon-btn" title="Rename" onClick={() => setRenaming(key)}>
+            <Pencil size={15} />
+          </button>
           {cloudEnabled && (
             <CloudButton
               status={uploadOf(uploads, id, path)}
@@ -412,6 +435,7 @@ export default function ClipsPage({ onOpenGame }: { onOpenGame: (id: string) => 
               key={`trim-${keyOf(current)}`}
               game={current.group.game.id}
               file={current.clip.file}
+              label={current.clip.label}
               length={clipLength(current.clip)}
               videoRef={video}
               onSaved={reload}

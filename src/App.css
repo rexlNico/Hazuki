@@ -3538,3 +3538,23 @@ button.cloud-btn:hover {
   align-self: start;
   padding-top: 5px;
 }
+
+.trim-name {
+  width: 190px;
+  min-width: 0;
+}
+
+.clip-name-input {
+  width: 100%;
+  min-width: 0;
+}
+
+/* The name field takes the row while renaming. */
+li:has(.clip-name-input) .clip-actions {
+  display: none;
+}
+
+li:has(.clip-name-input) .clip-main {
+  flex: 1;
+  min-width: 0;
+}

@@ -540,6 +540,7 @@ async fn share_clip(
 
 /// Save part of a clip (seconds into the clip) as a new clip.
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 async fn trim_clip(
     app: tauri::AppHandle,
     root: State<'_, RecordingsRoot>,
@@ -548,13 +549,24 @@ async fn trim_clip(
     file: String,
     start: f64,
     end: f64,
+    label: Option<String>,
 ) -> Result<clips::Clip, String> {
     clip_file(&root.path(), &id, &file)?;
     let (ffmpeg, root_path) = (ffmpeg.get()?, root.path());
     let game = id.clone();
-    let clip = blocking(move || clips::trim_clip(&ffmpeg, &root_path, &id, &file, start, end)).await?;
+    let clip =
+        blocking(move || clips::trim_clip(&ffmpeg, &root_path, &id, &file, start, end, label.as_deref())).await?;
     auto_upload_clips(&app, &root, &game, std::iter::once(clip.file.as_str()));
     Ok(clip)
+}
+
+/// Give a clip another name.
+#[tauri::command]
+async fn rename_clip(root: State<'_, RecordingsRoot>, id: String, file: String, label: String) -> Result<clips::Clip, String> {
+    // The file itself may be only in the cloud, so it isn't required on disk.
+    valid_clip(&id, &file)?;
+    let root = root.path();
+    blocking(move || clips::rename_clip(&root, &id, &file, &label)).await
 }
 
 /// Make a GIF of part of a clip and put the file on the clipboard. Returns its size.
@@ -877,11 +889,17 @@ async fn delete_game(root: State<'_, RecordingsRoot>, id: String) -> Result<(), 
     blocking(move || storage::delete_game(&root, &id)).await
 }
 
-/// Resolve a clip file, refusing anything outside the game's clip folder.
-fn clip_file(root: &std::path::Path, id: &str, file: &str) -> Result<PathBuf, String> {
-    if !valid_id(id) || file.contains(['/', '\\']) || file.contains("..") {
+/// A game id and a plain clip file name (nothing outside the clip folder).
+fn valid_clip(id: &str, file: &str) -> Result<(), String> {
+    if !valid_id(id) || file.is_empty() || file.contains(['/', '\\']) || file.contains("..") {
         return Err("invalid clip".into());
     }
+    Ok(())
+}
+
+/// Resolve a clip file, refusing anything outside the game's clip folder.
+fn clip_file(root: &std::path::Path, id: &str, file: &str) -> Result<PathBuf, String> {
+    valid_clip(id, file)?;
     let path = clips::clips_dir(root, id).join(file);
     path.is_file().then_some(path).ok_or_else(|| "clip file not found".into())
 }
@@ -1197,6 +1215,7 @@ pub fn run() {
             game_stats,
             share_clip,
             trim_clip,
+            rename_clip,
             gif_clip,
             copy_clip,
             open_log_folder,

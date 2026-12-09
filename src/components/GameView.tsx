@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ChevronLeft, ChevronRight, Copy, ExternalLink, FolderOpen, Keyboard, LoaderCircle, Plus, RotateCcw, Scissors, Send, Skull, Star, Trash2, X } from "lucide-react";
+import { ChevronLeft, ChevronRight, Copy, ExternalLink, FolderOpen, Keyboard, LoaderCircle, Pencil, Plus, RotateCcw, Scissors, Send, Skull, Star, Trash2, X } from "lucide-react";
 import { ChampionIcon, ClipKindIcon, ItemIcon, MomentIcon } from "./Icons";
 import Timeline from "./Timeline";
 import VideoPlayer, { isTyping } from "./VideoPlayer";
 import BuildOrder from "./BuildOrder";
 import SummaryExport from "./SummaryExport";
+import ClipName from "./ClipName";
 import CloudButton from "./CloudButton";
 import { uploadOf, useCloudEnabled, useDownloads, useUploads } from "../uploads";
 import {
@@ -18,6 +19,7 @@ import {
   deleteGame,
   deleteRecording,
   exportClip,
+  renameClip,
   formatTime,
   generateClips,
   getGame,
@@ -905,6 +907,8 @@ function ClipList(props: {
   const [shareMenu, setShareMenu] = useState<string | null>(null);
   /** Clip currently being converted for Discord. */
   const [sharing, setSharing] = useState<string | null>(null);
+  /** Clip whose name is being edited. */
+  const [renaming, setRenaming] = useState<string | null>(null);
 
   const clips = [...record.clips].sort((a, b) => a.start - b.start);
   const hasAuto = clips.some((c) => c.kind === "auto");
@@ -983,19 +987,38 @@ function ClipList(props: {
           {clips.flatMap((c) => [
             <li key={c.file} className={`${playing?.file === c.file ? "active" : ""} ${missing.has(c.file) ? "cloud-only" : ""}`}>
               <ClipKindIcon kind={c.kind} />
-              <button
-                className="clip-main"
-                onClick={() => !missing.has(c.file) && onPlay(c)}
-                disabled={missing.has(c.file)}
-                title={missing.has(c.file) ? "Only in the cloud — download it to play" : "Play in Hazuki"}
-              >
-                <span className="clip-label">{c.label}</span>
-                <span className="muted small">
-                  {c.kind === "auto" ? "Highlight" : c.kind === "hotkey" ? "Hotkey" : "Edited"} · {Math.round(c.end - c.start)}s
-                  {missing.has(c.file) && " · only in cloud"}
+              {renaming === c.file ? (
+                <span className="clip-main">
+                  <ClipName
+                    label={c.label}
+                    onSave={(label) =>
+                      act(async () => {
+                        await renameClip(record.id, c.file, label);
+                        reload();
+                      })
+                    }
+                    onClose={() => setRenaming(null)}
+                  />
                 </span>
-              </button>
+              ) : (
+                <button
+                  className="clip-main"
+                  onClick={() => !missing.has(c.file) && onPlay(c)}
+                  onDoubleClick={() => setRenaming(c.file)}
+                  disabled={missing.has(c.file)}
+                  title={missing.has(c.file) ? "Only in the cloud — download it to play" : "Play in Hazuki (double-click to rename)"}
+                >
+                  <span className="clip-label">{c.label}</span>
+                  <span className="muted small">
+                    {c.kind === "auto" ? "Highlight" : c.kind === "hotkey" ? "Hotkey" : "Edited"} · {Math.round(c.end - c.start)}s
+                    {missing.has(c.file) && " · only in cloud"}
+                  </span>
+                </button>
+              )}
               <span className="clip-actions">
+                <button className="icon-btn" title="Rename" onClick={() => setRenaming(c.file)}>
+                  <Pencil size={15} />
+                </button>
                 {cloudEnabled && (
                   <CloudButton
                     status={uploadOf(uploads, record.id, `clips/${c.file}`)}

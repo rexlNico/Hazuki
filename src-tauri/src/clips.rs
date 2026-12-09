@@ -312,12 +312,23 @@ fn valid_part(start: f64, end: f64, length: f64) -> bool {
 }
 
 /// Save `start..end` of a clip (seconds into the clip) as a new clip.
-pub fn trim_clip(ffmpeg: &Ffmpeg, root: &Path, id: &str, file: &str, start: f64, end: f64) -> Result<Clip> {
+pub fn trim_clip(
+    ffmpeg: &Ffmpeg,
+    root: &Path,
+    id: &str,
+    file: &str,
+    start: f64,
+    end: f64,
+    label: Option<&str>,
+) -> Result<Clip> {
     let (clip, source) = existing_clip(root, id, file)?;
     if !valid_part(start, end, clip.end - clip.start) {
         bail!("invalid trim range");
     }
-    let label = format!("{} (trimmed)", clip.label.trim_end_matches(" (trimmed)"));
+    let label = match label.filter(|l| !l.trim().is_empty()) {
+        Some(l) => clean_label(l)?,
+        None => format!("{} (trimmed)", clip.label.trim_end_matches(" (trimmed)")),
+    };
     let stamp = Utc::now().format("%H%M%S");
     let out = format!("edit-{stamp}-{}.mp4", slug(&label));
     // Track 0 of a clip is its sound (all tracks mixed, or the chosen mix).
@@ -373,6 +384,31 @@ fn share_name(file: &str, max_bytes: u64) -> String {
     format!("{stem}-{}mb.mp4", max_bytes / 1_000_000)
 }
 
+/// Longest clip name.
+pub const MAX_LABEL: usize = 60;
+
+/// A clip name as typed: trimmed, not empty, not too long.
+fn clean_label(label: &str) -> Result<String> {
+    let label = label.trim();
+    if label.is_empty() {
+        bail!("the clip needs a name");
+    }
+    if label.chars().count() > MAX_LABEL {
+        bail!("clip names can be at most {MAX_LABEL} characters");
+    }
+    Ok(label.to_string())
+}
+
+/// Give a clip another name (the file keeps its name).
+pub fn rename_clip(root: &Path, id: &str, file: &str, label: &str) -> Result<Clip> {
+    let label = clean_label(label)?;
+    update_record(root, id, |r| {
+        let clip = r.clips.iter_mut().find(|c| c.file == file).context("clip not found")?;
+        clip.label = label;
+        Ok(clip.clone())
+    })
+}
+
 pub fn delete_clip(root: &Path, id: &str, file: &str) -> Result<()> {
     if file.contains(['/', '\\']) || file.contains("..") {
         bail!("invalid clip file name");
@@ -406,6 +442,14 @@ pub fn delete_clip(root: &Path, id: &str, file: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn checks_clip_names() {
+        assert_eq!(clean_label("  Baron steal ").unwrap(), "Baron steal");
+        assert!(clean_label("   ").is_err());
+        assert!(clean_label(&"x".repeat(MAX_LABEL)).is_ok());
+        assert!(clean_label(&"x".repeat(MAX_LABEL + 1)).is_err());
+    }
 
     #[test]
     fn slugs_labels() {

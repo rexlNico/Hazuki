@@ -576,8 +576,12 @@ export const exportClip = (args: {
 export const shareClip = (id: string, file: string, maxMb: number) =>
   invoke<string>("share_clip", { id, file, maxMb });
 /** Save part of a clip (seconds into the clip) as a new clip. */
-export const trimClip = (id: string, file: string, start: number, end: number) =>
-  invoke<Clip>("trim_clip", { id, file, start, end });
+export const trimClip = (id: string, file: string, start: number, end: number, label?: string) =>
+  invoke<Clip>("trim_clip", { id, file, start, end, label: label?.trim() || null });
+/** Give a clip another name (the file keeps its name). */
+export const renameClip = (id: string, file: string, label: string) => invoke<Clip>("rename_clip", { id, file, label });
+/** Longest clip name (matches the backend). */
+export const MAX_CLIP_LABEL = 60;
 /** Make a GIF of part of a clip and put it on the clipboard. Returns its size in bytes. */
 export const gifClip = (id: string, file: string, start: number, end: number, height: number) =>
   invoke<number>("gif_clip", { id, file, start, end, height });
