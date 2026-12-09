@@ -49,17 +49,6 @@ pub fn parse(stats: &Value) -> Vec<RankEntry> {
         .collect()
 }
 
-/// The client updates ranked stats a little after the game; `after` is only
-/// worth keeping once some queue's game count moved.
-pub fn changed(before: &[RankEntry], after: &[RankEntry]) -> bool {
-    after.iter().any(|a| {
-        before
-            .iter()
-            .find(|b| b.queue_type == a.queue_type)
-            .is_none_or(|b| b.wins + b.losses != a.wins + a.losses)
-    })
-}
-
 const TIERS: [&str; 10] =
     ["IRON", "BRONZE", "SILVER", "GOLD", "PLATINUM", "EMERALD", "DIAMOND", "MASTER", "GRANDMASTER", "CHALLENGER"];
 /// Master and above have no divisions; LP just keeps counting.
@@ -105,6 +94,150 @@ pub fn change<'a>(queue_id: Option<i64>, before: &[RankEntry], after: &'a [RankE
     Some((a, score(a)? - score(b)?))
 }
 
+/// Games played in a queue, which the client counts up by one per game.
+fn played(r: &RankEntry) -> i64 {
+    r.wins + r.losses
+}
+
+/// What [`repair`] needs of a game.
+pub struct Played<'a> {
+    pub id: &'a str,
+    pub queue_id: Option<i64>,
+    pub result: Option<&'a str>,
+    pub before: Option<&'a [RankEntry]>,
+    pub after: Option<&'a [RankEntry]>,
+}
+
+/// A queue standing a game should have stored, where it has a different one.
+#[derive(Debug, PartialEq)]
+pub struct Fix {
+    pub id: String,
+    pub queue_type: &'static str,
+    pub before: Option<RankEntry>,
+    pub after: Option<RankEntry>,
+    /// The stored "after" is another game's count and there is no right one yet.
+    pub drop_after: bool,
+}
+
+/// Puts every game's standing before and after it right, from all the
+/// standings any game saw (`games` oldest first, `latest` read just now).
+///
+/// The client counts a game a few minutes after it, sometimes later. Two
+/// things go wrong then: a game ends before it counted the previous one, so
+/// that one gets no standing after it and the next game's "before" is the old
+/// standing; or Hazuki restarts while waiting. The game count fixes both: a
+/// ranked game starts at the count after the previous one (or later, when
+/// games weren't recorded), and its "after" is the first standing seen with
+/// one more game, which must be one more win or loss as the result says.
+pub fn repair(games: &[Played], latest: Option<&[RankEntry]>) -> Vec<Fix> {
+    let mut fixes: Vec<Fix> = Vec::new();
+    for q in ["RANKED_SOLO_5x5", "RANKED_FLEX_SR"] {
+        let find = |list: Option<&[RankEntry]>| list.and_then(|l| l.iter().find(|e| e.queue_type == q)).cloned();
+        // Every standing seen, by games played: its first and its last sighting
+        // (LP can change without a game, e.g. dodges).
+        let mut first = std::collections::HashMap::new();
+        let mut last = std::collections::HashMap::new();
+        let seen = games.iter().flat_map(|g| [find(g.before), find(g.after)]).chain([find(latest)]).flatten();
+        for e in seen {
+            first.entry(played(&e)).or_insert_with(|| e.clone());
+            last.insert(played(&e), e);
+        }
+        let mut next: Option<i64> = None;
+        for g in games.iter().filter(|g| queue_type(g.queue_id) == Some(q)) {
+            let own_before = find(g.before);
+            let own_after = find(g.after);
+            let Some(start) = own_before.as_ref().map(played).max(next) else { continue };
+            let win = match g.result {
+                Some("Win") => true,
+                Some("Lose") => false,
+                // Remakes and unknown results: the count may not have moved.
+                _ => {
+                    next = Some(start);
+                    continue;
+                }
+            };
+            next = Some(start + 1);
+            let before = own_before.clone().filter(|e| played(e) == start).or_else(|| last.get(&start).cloned());
+            let after = own_after.clone().filter(|e| played(e) == start + 1).or_else(|| first.get(&(start + 1)).cloned());
+            // The standing after must be this game's result.
+            let after = after.filter(|a| {
+                before.as_ref().is_some_and(|b| if win { a.wins == b.wins + 1 } else { a.losses == b.losses + 1 })
+            });
+            let wrong_after = own_after.as_ref().is_some_and(|a| played(a) != start + 1);
+            let fix = Fix {
+                id: g.id.to_string(),
+                queue_type: q,
+                before: before.filter(|b| own_before.as_ref() != Some(b)),
+                drop_after: wrong_after && after.is_none(),
+                after: after.filter(|a| own_after.as_ref() != Some(a)),
+            };
+            if fix.before.is_some() || fix.after.is_some() || fix.drop_after {
+                fixes.push(fix);
+            }
+        }
+    }
+    fixes
+}
+
+/// Replace (or add) one queue's entry in a stored standing.
+pub fn set_entry(list: &mut Option<Vec<RankEntry>>, entry: RankEntry) {
+    let list = list.get_or_insert_with(Vec::new);
+    list.retain(|e| e.queue_type != entry.queue_type);
+    list.push(entry);
+}
+
+/// Drop one queue's entry from a stored standing (it belonged to another game).
+pub fn drop_entry(list: &mut Option<Vec<RankEntry>>, queue_type: &str) {
+    if let Some(l) = list {
+        l.retain(|e| e.queue_type != queue_type);
+    }
+}
+
+/// Run [`repair`] over the saved games and save what it fixes; `latest` is
+/// a standing just read from the client. Returns the games that got their
+/// standing after them (so their LP is known now).
+pub fn repair_saved(root: &std::path::Path, latest: Option<&[RankEntry]>) -> Vec<String> {
+    let mut records = crate::all_records(root);
+    records.sort_by(|a, b| a.started_at.cmp(&b.started_at));
+    let games: Vec<Played> = records
+        .iter()
+        .map(|r| Played {
+            id: &r.id,
+            queue_id: r.queue_id,
+            result: r.result.as_deref(),
+            before: r.rank_before.as_deref(),
+            after: r.rank_after.as_deref(),
+        })
+        .collect();
+    let mut counted = Vec::new();
+    for fix in repair(&games, latest) {
+        let Fix { id, queue_type, before, after, drop_after } = fix;
+        let got_after = after.is_some();
+        let saved = crate::clips::update_record(root, &id, |r| {
+            if let Some(b) = before {
+                set_entry(&mut r.rank_before, b);
+            }
+            if let Some(a) = after {
+                set_entry(&mut r.rank_after, a);
+            }
+            if drop_after {
+                drop_entry(&mut r.rank_after, queue_type);
+            }
+            Ok(())
+        });
+        match saved {
+            Ok(()) => {
+                log::info!("corrected the ranked standing of {id}");
+                if got_after {
+                    counted.push(id);
+                }
+            }
+            Err(e) => log::warn!("could not correct the ranked standing of {id}: {e:#}"),
+        }
+    }
+    counted
+}
+
 /// `Gold II` / `Master`.
 pub fn name(r: &RankEntry) -> String {
     let mut tier = r.tier.to_lowercase();
@@ -141,10 +274,6 @@ mod tests {
             ("GOLD", "II", 45)
         );
         assert_eq!(r[1].division, "");
-        let mut after = r.clone();
-        assert!(!changed(&r, &after));
-        after[0].wins += 1;
-        assert!(changed(&r, &after));
     }
 
     #[test]
@@ -166,5 +295,47 @@ mod tests {
         // Not updated yet.
         assert!(change(Some(420), &before, &before).is_none());
         assert_eq!(change(None, &before, &after).map(|c| c.1), Some(18));
+    }
+
+    fn solo(lp: i64, wins: i64, losses: i64) -> Vec<RankEntry> {
+        vec![RankEntry { queue_type: "RANKED_SOLO_5x5".into(), tier: "GOLD".into(), division: "II".into(), lp, wins, losses }]
+    }
+
+    #[test]
+    fn repairs_late_and_stale_standings() {
+        // Real case: the client counted the loss of game "a" only during game
+        // "b", Hazuki restarted meanwhile, so "a" has no standing after it and
+        // "b" started on the old standing and ended on a's count.
+        let (s0, s1, s2) = (solo(60, 135, 138), solo(40, 135, 139), solo(60, 136, 139));
+        let games = [
+            Played { id: "a", queue_id: Some(420), result: Some("Lose"), before: Some(&s0), after: None },
+            Played { id: "b", queue_id: Some(420), result: Some("Win"), before: Some(&s0), after: Some(&s1) },
+        ];
+        let fixes = repair(&games, None);
+        assert_eq!(fixes.len(), 2);
+        assert_eq!((fixes[0].id.as_str(), fixes[0].after.as_ref(), fixes[0].before.as_ref()), ("a", Some(&s1[0]), None));
+        // b starts after a's loss; its own end isn't known yet, so the wrong one goes.
+        assert_eq!((fixes[1].before.as_ref(), fixes[1].after.as_ref(), fixes[1].drop_after), (Some(&s1[0]), None, true));
+
+        // Later the client counts b too.
+        let fixes = repair(&games, Some(&s2));
+        assert_eq!((fixes[1].after.as_ref(), fixes[1].drop_after), (Some(&s2[0]), false));
+    }
+
+    #[test]
+    fn repair_leaves_good_records_and_checks_the_result() {
+        let (s0, s1) = (solo(60, 135, 138), solo(80, 136, 138));
+        let good = [Played { id: "a", queue_id: Some(420), result: Some("Win"), before: Some(&s0), after: Some(&s1) }];
+        assert!(repair(&good, None).is_empty());
+        // A loss can't end on one more win: no standing is made up for it.
+        let lost = [Played { id: "a", queue_id: Some(420), result: Some("Lose"), before: Some(&s0), after: None }];
+        assert!(repair(&lost, Some(&s1)).is_empty());
+        // A game that wasn't recorded in between: the next one starts later.
+        let s3 = solo(40, 136, 139);
+        let gap = [
+            Played { id: "a", queue_id: Some(420), result: Some("Win"), before: Some(&s0), after: Some(&s1) },
+            Played { id: "c", queue_id: Some(420), result: Some("Lose"), before: Some(&s1), after: Some(&s3) },
+        ];
+        assert!(repair(&gap, None).is_empty());
     }
 }

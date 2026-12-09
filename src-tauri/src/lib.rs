@@ -228,7 +228,7 @@ fn recordings_root(root: State<'_, RecordingsRoot>) -> String {
 }
 
 /// Every saved game record (unordered).
-fn all_records(root: &std::path::Path) -> Vec<GameRecord> {
+pub(crate) fn all_records(root: &std::path::Path) -> Vec<GameRecord> {
     let Ok(entries) = std::fs::read_dir(root) else {
         return Vec::new();
     };

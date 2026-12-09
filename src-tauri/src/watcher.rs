@@ -48,15 +48,21 @@ pub const EVT_STORAGE_CHANGED: &str = "hazuki://storage-changed";
 const LOW_DISK_BYTES: u64 = 10 * 1024 * 1024 * 1024;
 /// A video smaller than this after a game is as good as missing.
 const MIN_VIDEO_BYTES: u64 = 256 * 1024;
-/// The client often updates LP a little after the end-of-game screen; look
-/// again after these waits.
-const RANK_RETRIES: [Duration; 5] = [
+/// The client updates LP a little after the end-of-game screen, sometimes
+/// many minutes later; look again after these waits (about 40 minutes in all).
+const RANK_RETRIES: [Duration; 9] = [
+    Duration::from_secs(5),
     Duration::from_secs(20),
     Duration::from_secs(40),
     Duration::from_secs(60),
     Duration::from_secs(120),
     Duration::from_secs(240),
+    Duration::from_secs(300),
+    Duration::from_secs(600),
+    Duration::from_secs(1200),
 ];
+/// After a restart, keep waiting for the LP of a ranked game this recent.
+const RANK_RESUME_HOURS: i64 = 12;
 
 const IN_GAME_PHASES: &[&str] = &["GameStart", "InProgress", "Reconnect"];
 
@@ -266,6 +272,7 @@ impl Watcher {
                 match LcuClient::new(creds) {
                     Ok(client) => {
                         log::info!("connected to League client on port {}", client.credentials().port);
+                        resume_rank(self.app.clone(), self.settings.clone(), client.clone());
                         self.lcu = Some(client);
                     }
                     Err(e) => log::warn!("failed to build LCU client: {e:#}"),
@@ -328,6 +335,15 @@ impl Watcher {
             }
         }
         let root = config.recordings_dir.clone();
+        // The standing now may be the first one with the last game counted.
+        if let Some(standing) = record.rank_before.clone() {
+            let (app, root) = (self.app.clone(), root.clone());
+            tauri::async_runtime::spawn_blocking(move || {
+                if let Some(id) = crate::rank::repair_saved(&root, Some(&standing)).first() {
+                    let _ = app.emit(EVT_GAME_SAVED, id);
+                }
+            });
+        }
         let dir = record.dir(&root);
         if let Err(e) = std::fs::create_dir_all(&dir) {
             log::error!("cannot create {}: {e:#}", dir.display());
@@ -478,23 +494,16 @@ impl Watcher {
         }
         wait.record.set_eog_stats(stats);
         wait.record.resolve_result();
-        if let (Some(lcu), Some(before)) = (&self.lcu, &wait.record.rank_before)
-            && let Ok(after) = lcu.ranked_stats().await
-            && crate::rank::changed(before, &after)
-        {
-            wait.record.rank_after = Some(after);
-        }
+        // The standing after the game is found and checked by the follow-up,
+        // against all saved games (see `rank::repair`).
         let ranked = settings::mode_of(wait.record.queue_id, wait.record.game_mode.as_deref()) == settings::Mode::Ranked;
-        if ranked
-            && wait.record.rank_after.is_none()
-            && let (Some(lcu), Some(before)) = (&self.lcu, &wait.record.rank_before)
-        {
-            self.follow_up_rank(lcu.clone(), &wait.record, before.clone(), wait.root.clone());
-        }
         match wait.record.save(&wait.root) {
             Ok(path) => {
                 log::info!("game saved: {}", path.display());
                 let _ = self.app.emit(EVT_GAME_SAVED, &wait.record.id);
+                if ranked && let Some(lcu) = &self.lcu {
+                    follow_up_rank(self.app.clone(), self.settings.clone(), lcu.clone(), wait.record.id.clone(), wait.root.clone());
+                }
                 self.spawn_post_processing(&wait.record, wait.root.clone());
             }
             Err(e) => log::error!("failed to save game record: {e:#}"),
@@ -520,42 +529,6 @@ impl Watcher {
         desktop::warn(&self.app, &config, title, body);
     }
 
-    /// Ask the client for the ranked standing again until it has counted the
-    /// game, then save it and say how much LP it was.
-    fn follow_up_rank(&self, lcu: LcuClient, record: &GameRecord, before: Vec<crate::rank::RankEntry>, root: PathBuf) {
-        let (app, settings, id, queue) = (self.app.clone(), self.settings.clone(), record.id.clone(), record.queue_id);
-        tauri::async_runtime::spawn(async move {
-            for wait in RANK_RETRIES {
-                tokio::time::sleep(wait).await;
-                let Ok(after) = lcu.ranked_stats().await else { continue };
-                if !crate::rank::changed(&before, &after) {
-                    continue;
-                }
-                let line = crate::rank::describe(queue, &before, &after);
-                let (save_root, save_id) = (root.clone(), id.clone());
-                let saved = tauri::async_runtime::spawn_blocking(move || {
-                    clips::update_record(&save_root, &save_id, |r| {
-                        r.rank_after = Some(after);
-                        Ok(())
-                    })
-                })
-                .await;
-                match saved {
-                    Ok(Ok(())) => {
-                        let _ = app.emit(EVT_GAME_SAVED, &id);
-                        if let Some(line) = line {
-                            desktop::notify(&app, &settings.get(), "Ranked", &line);
-                        }
-                    }
-                    Ok(Err(e)) => log::warn!("could not save rank of {id}: {e:#}"),
-                    Err(e) => log::warn!("could not save rank of {id}: {e}"),
-                }
-                return;
-            }
-            log::info!("ranked standing of {id} did not update in time");
-        });
-    }
-
     /// After a game is saved: cut highlight clips, then enforce the storage
     /// cap (clips first, since they need the full recording).
     fn spawn_post_processing(&self, record: &GameRecord, root: PathBuf) {
@@ -568,11 +541,6 @@ impl Watcher {
             _ => format!("Game saved{}", champ_suffix(record)),
         };
         let highlight_count = crate::highlights::highlights(record).len();
-        let rank_line = record
-            .rank_before
-            .as_deref()
-            .zip(record.rank_after.as_deref())
-            .and_then(|(b, a)| crate::rank::describe(record.queue_id, b, a));
         tauri::async_runtime::spawn_blocking(move || {
             // Highlight clips are only cut on request (button in the game view);
             // hotkey clips were explicitly asked for during the game.
@@ -613,8 +581,8 @@ impl Watcher {
                 }
             }
             let plural = |n: usize, word: &str| format!("{n} {word}{}", if n == 1 { "" } else { "s" });
-            let mut body = rank_line.map(|l| format!("{l} · ")).unwrap_or_default();
-            body += &plural(highlight_count, "highlight");
+            // LP comes in its own notification once the client counted the game.
+            let mut body = plural(highlight_count, "highlight");
             if hotkey_clips > 0 {
                 body += &format!(" · {}", plural(hotkey_clips, "hotkey clip"));
             }
@@ -695,6 +663,72 @@ fn champ_suffix(record: &GameRecord) -> String {
 /// Latest status, readable by the frontend on startup via the `get_status` command.
 #[derive(Default)]
 pub struct SharedStatus(pub std::sync::Mutex<Status>);
+
+/// Ask the client for the ranked standing until it has counted game `id`,
+/// correct the saved standings with it, then say how much LP the game was.
+fn follow_up_rank(app: AppHandle, settings: Arc<SettingsStore>, lcu: LcuClient, id: String, root: PathBuf) {
+    tauri::async_runtime::spawn(async move {
+        for wait in RANK_RETRIES {
+            tokio::time::sleep(wait).await;
+            let Ok(now) = lcu.ranked_stats().await else { continue };
+            let (r, game) = (root.clone(), id.clone());
+            let line = tauri::async_runtime::spawn_blocking(move || {
+                let fixed = crate::rank::repair_saved(&r, Some(&now));
+                let line = crate::session::load(&r, &game).ok().and_then(|g| {
+                    crate::rank::describe(g.queue_id, g.rank_before.as_deref()?, g.rank_after.as_deref()?)
+                });
+                (line, !fixed.is_empty())
+            })
+            .await;
+            let Ok((line, fixed)) = line else { continue };
+            if fixed || line.is_some() {
+                let _ = app.emit(EVT_GAME_SAVED, &id);
+            }
+            if let Some(line) = line {
+                desktop::notify(&app, &settings.get(), "Ranked", &line);
+                return;
+            }
+        }
+        log::info!("ranked standing of {id} did not update in time");
+    });
+}
+
+/// On connecting to the client (e.g. after a restart): correct the saved
+/// standings with the current one, and keep waiting for the LP of a recent
+/// ranked game that doesn't have it yet.
+fn resume_rank(app: AppHandle, settings: Arc<SettingsStore>, lcu: LcuClient) {
+    let root = settings.get().recordings_dir.clone();
+    tauri::async_runtime::spawn(async move {
+        let now = lcu.ranked_stats().await.ok();
+        let r = root.clone();
+        let pending = tauri::async_runtime::spawn_blocking(move || {
+            if let Some(id) = crate::rank::repair_saved(&r, now.as_deref()).first() {
+                let _ = app.emit(EVT_GAME_SAVED, id);
+            }
+            let since = Utc::now() - chrono::Duration::hours(RANK_RESUME_HOURS);
+            let mut recent: Vec<GameRecord> = crate::all_records(&r)
+                .into_iter()
+                .filter(|g| matches!(g.queue_id, Some(420 | 440)))
+                .filter(|g| matches!(g.result.as_deref(), Some("Win" | "Lose")))
+                .filter(|g| g.ended_at.is_some_and(|t| t > since))
+                .collect();
+            recent.sort_by(|a, b| b.started_at.cmp(&a.started_at));
+            let newest = recent.into_iter().next()?;
+            let known = newest
+                .rank_before
+                .as_deref()
+                .zip(newest.rank_after.as_deref())
+                .and_then(|(b, a)| crate::rank::change(newest.queue_id, b, a))
+                .is_some();
+            (!known).then_some((newest.id, app))
+        })
+        .await;
+        if let Ok(Some((id, app))) = pending {
+            log::info!("still waiting for the ranked standing after {id}");
+            follow_up_rank(app, settings, lcu, id, root);
+        }
+    });
+}
 
 #[cfg(test)]
 mod tests {
