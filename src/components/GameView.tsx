@@ -114,7 +114,7 @@ export default function GameView({ id, onBack }: { id: string; onBack: () => voi
   }, [id, reload]);
 
   return (
-    <main className="app">
+    <main className="app game-page">
       <header className="app-header game-header">
         <button className="btn ghost" onClick={onBack}>
           ← Library
@@ -128,13 +128,13 @@ export default function GameView({ id, onBack }: { id: string; onBack: () => voi
   );
 }
 
-/** Whether a list on the game page is open; closed by default, remembered under `key`. */
+/** Whether a list in the events column is open; open by default, remembered under `key`. */
 function useOpenList(key: string): [boolean, () => void] {
   const [open, setOpen] = useState(() => {
     try {
-      return localStorage.getItem(key) === "1";
+      return localStorage.getItem(key) !== "0";
     } catch {
-      return false;
+      return true;
     }
   });
   const toggle = () => {
@@ -151,13 +151,15 @@ function useOpenList(key: string): [boolean, () => void] {
 /** Matches `storage::KEEP_DOWNLOADED_DAYS`. */
 const KEEP_DOWNLOADED_DAYS = 7;
 
-function GameTitle({ detail: { record: r, rankLine } }: { detail: GameDetail }) {
+function GameTitle({ detail: { record: r, rankLine, stats } }: { detail: GameDetail }) {
+  const opponent = stats.opponent;
   return (
     <div className="game-title">
       <ChampionIcon name={r.champion} size={40} />
       <h1>{r.champion ?? "Unknown champion"}</h1>
+      {opponent && <span className="muted game-vs">vs {opponent}</span>}
       <span className={`pill ${r.result === "Win" ? "win" : r.result === "Lose" ? "loss" : ""}`}>
-        {r.result ?? "No result"}
+        {r.result === "Win" ? "Victory" : r.result === "Lose" ? "Defeat" : (r.result ?? "No result")}
       </span>
       {rankLine && (
         <span className={`pill lp-tag ${rankLine.startsWith("+") ? "win" : rankLine.startsWith("−") ? "loss" : ""}`}>
@@ -505,7 +507,26 @@ function GameBody({ detail, reload }: { detail: GameDetail; reload: () => void }
   }, []);
 
   return (
-    <div className="game-layout">
+    <div className="game-layout three">
+      <aside className="events-col">
+        {deaths.length > 0 && (
+          <DeathList
+            deaths={deaths}
+            current={review}
+            canSeek={!!detail.videoPath}
+            onReview={reviewDeath}
+          />
+        )}
+
+        <HighlightList
+          highlights={highlights}
+          current={playingClip ? -1 : current}
+          canSeek={!!detail.videoPath}
+          onSeek={userSeek}
+          onEdit={(h) => setRange({ start: h.start, end: h.end })}
+        />
+      </aside>
+
       <section className="player-col">
         {src ? (
           <VideoPlayer
@@ -672,31 +693,8 @@ function GameBody({ detail, reload }: { detail: GameDetail; reload: () => void }
           </>
         )}
 
-        {deaths.length > 0 && (
-          <DeathList
-            deaths={deaths}
-            current={review}
-            canSeek={!!detail.videoPath}
-            onReview={reviewDeath}
-          />
-        )}
+        {detail.teams && <TeamsCard teams={detail.teams} me={record.champion} />}
 
-        <HighlightList
-          highlights={highlights}
-          current={playingClip ? -1 : current}
-          canSeek={!!detail.videoPath}
-          onSeek={userSeek}
-          onEdit={(h) => setRange({ start: h.start, end: h.end })}
-        />
-      </section>
-
-      <aside className="stats-col">
-        <ClipList
-          detail={detail}
-          playing={playingClip}
-          onPlay={setPlayingClip}
-          reload={reload}
-        />
         <NotesCard
           gameId={gameId}
           notes={notes}
@@ -709,7 +707,16 @@ function GameBody({ detail, reload }: { detail: GameDetail; reload: () => void }
           }}
           onSeek={(t) => userSeek(Math.max(0, t - 3))}
         />
+      </section>
+
+      <aside className="stats-col">
         <StatsPanel detail={detail} />
+        <ClipList
+          detail={detail}
+          playing={playingClip}
+          onPlay={setPlayingClip}
+          reload={reload}
+        />
         <BuildOrder
           build={record.build ?? []}
           canSeek={!!detail.videoPath}
@@ -1277,6 +1284,33 @@ function NotesCard(props: {
           ))}
         </ul>
       )}
+    </section>
+  );
+}
+
+/** Both teams in lane order: yours on the left, the enemy on the right. */
+function TeamsCard({ teams, me }: { teams: { ally: string[]; enemy: string[] }; me: string | null }) {
+  if (teams.ally.length <= 1 && teams.enemy.length === 0) return null;
+  return (
+    <section className="card teams-card">
+      <h2>Teams</h2>
+      <div className="teams-grid">
+        <div aria-label="Your team">
+          {teams.ally.map((c, i) => (
+            <span key={i} className={`team-champ ${c === me ? "me" : ""}`} title={c}>
+              <ChampionIcon name={c} size={c === me ? 30 : 26} />
+            </span>
+          ))}
+        </div>
+        <span className="faint small">vs</span>
+        <div aria-label="Enemy team">
+          {teams.enemy.map((c, i) => (
+            <span key={i} className="team-champ" title={c}>
+              <ChampionIcon name={c} size={26} />
+            </span>
+          ))}
+        </div>
+      </div>
     </section>
   );
 }

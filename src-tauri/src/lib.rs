@@ -89,6 +89,10 @@ struct GameSummary {
     /// Ranked standing after the game (`Gold II`) and the LP won or lost.
     rank: Option<String>,
     lp_change: Option<i64>,
+    /// Minions and monsters killed.
+    cs: Option<i64>,
+    /// Enemy champion in the same role.
+    opponent: Option<String>,
 }
 
 impl GameSummary {
@@ -126,6 +130,8 @@ impl GameSummary {
             marker_count: r.markers.len(),
             teams: stats::teams(&r),
             position: stats::position(&r),
+            cs: stats::cs(&r),
+            opponent: stats::matchup(&r).and_then(|m| m.1),
             id: r.id,
             started_at: r.started_at,
             ended_at: r.ended_at,

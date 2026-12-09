@@ -67,10 +67,7 @@ impl GameStats {
         let me = r.live_snapshot.as_ref().and_then(|s| r.my_player(s));
         let score = |key: &str| me.and_then(|p| p["scores"][key].as_i64());
 
-        let cs = match (eog_num("MINIONS_KILLED"), eog_num("NEUTRAL_MINIONS_KILLED")) {
-            (Some(a), b) => Some((a + b.unwrap_or(0.0)) as i64),
-            _ => score("creepScore"),
-        };
+        let cs = cs(r);
         let duration = r
             .eog_stats
             .as_ref()
@@ -114,12 +111,30 @@ impl GameStats {
     }
 
     fn with_matchup(mut self, r: &GameRecord) -> Self {
-        if let Some((position, opponent)) = matchup_live(r).or_else(|| matchup_eog(r)) {
+        if let Some((position, opponent)) = matchup(r) {
             self.position = Some(position);
             self.opponent = opponent;
         }
         self
     }
+}
+
+/// Minions and monsters killed: end-of-game stats, else the last live score.
+pub fn cs(r: &GameRecord) -> Option<i64> {
+    let eog = r.eog_stats.as_ref().map(|e| &e["localPlayer"]["stats"]);
+    let eog_num = |key: &str| eog.and_then(|s| s[key].as_f64());
+    match (eog_num("MINIONS_KILLED"), eog_num("NEUTRAL_MINIONS_KILLED")) {
+        (Some(a), b) => Some((a + b.unwrap_or(0.0)) as i64),
+        _ => {
+            let me = r.live_snapshot.as_ref().and_then(|s| r.my_player(s));
+            me.and_then(|p| p["scores"]["creepScore"].as_i64())
+        }
+    }
+}
+
+/// The role played and the enemy champion in the same role.
+pub fn matchup(r: &GameRecord) -> Option<(String, Option<String>)> {
+    matchup_live(r).or_else(|| matchup_eog(r))
 }
 
 /// The role the recording player had (`TOP`, `JUNGLE`, `MIDDLE`, `BOTTOM`, `UTILITY`).

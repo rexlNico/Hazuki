@@ -48,6 +48,10 @@ export interface GameSummary {
   /** Ranked standing after the game ("Gold II") and LP won or lost. */
   rank: string | null;
   lpChange: number | null;
+  /** Minions and monsters killed. */
+  cs: number | null;
+  /** Enemy champion in the same role. */
+  opponent: string | null;
 }
 
 export type MomentKind = "kill" | "multikill" | "death" | "assist" | "objective";
