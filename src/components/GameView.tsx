@@ -261,8 +261,11 @@ function GameBody({ detail, reload }: { detail: GameDetail; reload: () => void }
   const [reviewAll, setReviewAll] = useState(loadReviewAll);
   const reviewTimer = useRef<number | null>(null);
   const [showKeys, setShowKeys] = useState(false);
-  /** Pause here (video seconds), used by the death review. */
+  /** Pause here (video seconds), used by the death review and the clip preview. */
   const stopAt = useRef<number | null>(null);
+  /** Fires right at `stopAt` (time updates only come about 4 times a second). */
+  const stopTimer = useRef<number | null>(null);
+  const finishStopRef = useRef<() => void>(() => {});
   const { highlights, record } = detail;
   const gameId = record.id;
   const [notes, setNotes] = useState(record.notes ?? "");
@@ -297,8 +300,35 @@ function GameBody({ detail, reload }: { detail: GameDetail; reload: () => void }
   /** Seek from a user action (not the death review). */
   const userSeek = (t: number) => {
     stopAt.current = null;
+    clearStopTimer();
     cancelReviewTimer();
     seek(t);
+  };
+
+  /**
+   * Play from `t` and pause at `stop`. The stop is set after the seek has
+   * happened (seek waits a frame), so a playhead already past `stop` doesn't
+   * trigger it early.
+   */
+  const playUntil = (t: number, stop: number) => {
+    stopAt.current = null;
+    clearStopTimer();
+    seek(t);
+    requestAnimationFrame(() => {
+      stopAt.current = stop;
+    });
+  };
+
+  /** Play the clip editor's range and stop at its end. */
+  const previewRange = () => {
+    if (!range) return;
+    cancelReviewTimer();
+    playUntil(range.start, range.end);
+  };
+
+  const clearStopTimer = () => {
+    if (stopTimer.current != null) window.clearTimeout(stopTimer.current);
+    stopTimer.current = null;
   };
 
   const cancelReviewTimer = () => {
@@ -322,8 +352,7 @@ function GameBody({ detail, reload }: { detail: GameDetail; reload: () => void }
     if (!d) return;
     setReview(i);
     setPlayMode("all");
-    stopAt.current = d.videoTime + REVIEW_AFTER;
-    seek(Math.max(0, d.videoTime - REVIEW_BEFORE));
+    playUntil(Math.max(0, d.videoTime - REVIEW_BEFORE), d.videoTime + REVIEW_AFTER);
   };
 
   const endReview = () => {
@@ -332,7 +361,13 @@ function GameBody({ detail, reload }: { detail: GameDetail; reload: () => void }
     stopAt.current = null;
   };
 
-  useEffect(() => cancelReviewTimer, []);
+  useEffect(
+    () => () => {
+      cancelReviewTimer();
+      clearStopTimer();
+    },
+    [],
+  );
 
   const jump = (dir: 1 | -1) => {
     const source = playList ?? highlights;
@@ -342,19 +377,40 @@ function GameBody({ detail, reload }: { detail: GameDetail; reload: () => void }
     if (target) userSeek(target.start);
   };
 
+  /** Pause at `stopAt` and, in a death review, line up the next one. */
+  const finishStop = () => {
+    const v = video.current;
+    if (!v || stopAt.current == null) return;
+    const stop = stopAt.current;
+    stopAt.current = null;
+    clearStopTimer();
+    v.pause();
+    // A clip preview ends exactly on the clip's last frame.
+    if (review == null) {
+      v.currentTime = stop;
+      setTime(stop);
+    }
+    // Death review playing them all: on to the next one after a short pause.
+    if (review != null && reviewAll && review + 1 < deaths.length) {
+      const next = review + 1;
+      cancelReviewTimer();
+      reviewTimer.current = window.setTimeout(() => reviewDeath(next), REVIEW_GAP_MS);
+    }
+  };
+  finishStopRef.current = finishStop;
+
   const onTimeUpdate = () => {
     const v = video.current;
     if (!v || playingClip) return;
     setTime(v.currentTime);
-    if (stopAt.current != null && v.currentTime >= stopAt.current) {
-      stopAt.current = null;
-      v.pause();
-      // Death review playing them all: on to the next one after a short pause.
-      if (review != null && reviewAll && review + 1 < deaths.length) {
-        const next = review + 1;
-        cancelReviewTimer();
-        reviewTimer.current = window.setTimeout(() => reviewDeath(next), REVIEW_GAP_MS);
-      }
+    if (stopAt.current != null && v.currentTime >= stopAt.current) finishStop();
+    else if (stopAt.current != null && !v.paused && stopTimer.current == null) {
+      const left = (stopAt.current - v.currentTime) / (v.playbackRate || 1);
+      if (left < 0.4)
+        stopTimer.current = window.setTimeout(() => {
+          stopTimer.current = null;
+          if (video.current && !video.current.paused) finishStopRef.current();
+        }, left * 1000);
     }
     if (!playList || v.paused || playList.length === 0) return;
     // Outside the chosen segments: skip ahead to the next one, or stop at the end.
@@ -588,7 +644,7 @@ function GameBody({ detail, reload }: { detail: GameDetail; reload: () => void }
                 time={time}
                 defaultLabel={highlights.find((h) => h.start === range.start)?.label ?? ""}
                 onChange={setRange}
-                onPreview={() => userSeek(range.start)}
+                onPreview={previewRange}
                 onClose={() => setRange(null)}
                 onExported={reload}
               />
