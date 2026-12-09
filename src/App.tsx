@@ -10,6 +10,15 @@ import { isActive, percent, useCloudEnabled, useDownloads, useUploads } from "./
 import { getStatus, onStatus, type Status } from "./api";
 import "./App.css";
 
+/** Sidebar entries; Transfers only shows with cloud backup on or transfers running. */
+const NAV = [
+  ["library", "Library"],
+  ["clips", "Clips"],
+  ["stats", "Stats"],
+  ["transfers", "Transfers"],
+  ["settings", "Settings"],
+] as const;
+
 type Page = { name: "library" } | { name: "game"; id: string } | { name: "settings" } | { name: "transfers" } | { name: "stats" } | { name: "clips" };
 
 export default function App() {
@@ -35,59 +44,59 @@ export default function App() {
 
   return (
     <div className="shell">
-      <nav className="topbar">
-        <span className="brand">Hazuki</span>
-        <button
-          className={`tab ${page.name === "library" || page.name === "game" ? "active" : ""}`}
-          onClick={() => setPage({ name: "library" })}
-        >
-          Library
-        </button>
-        <button className={`tab ${page.name === "clips" ? "active" : ""}`} onClick={() => setPage({ name: "clips" })}>
-          Clips
-        </button>
-        <button className={`tab ${page.name === "stats" ? "active" : ""}`} onClick={() => setPage({ name: "stats" })}>
-          Stats
-        </button>
-        {(cloudEnabled || transferCount > 0) && (
-          <button
-            className={`tab ${page.name === "transfers" ? "active" : ""}`}
-            onClick={() => setPage({ name: "transfers" })}
-          >
-            Transfers{transferCount > 0 ? ` (${transferCount})` : ""}
-          </button>
-        )}
-        <button
-          className={`tab ${page.name === "settings" ? "active" : ""}`}
-          onClick={() => setPage({ name: "settings" })}
-        >
-          Settings
-        </button>
-        <div className="pills">
-          <span className={`pill ${status?.clientConnected ? "ok" : "off"}`}>
-            {status?.clientConnected ? "Client connected" : "Client not found"}
-          </span>
-          {status?.phase && status.phase !== "None" && <span className="pill">{status.phase}</span>}
-          {status?.recording && <span className="pill rec">● REC</span>}
-          {active.length > 0 && (
-            <button className="pill pill-btn" title="Show the transfers" onClick={() => setPage({ name: "transfers" })}>
-              ↑ {active.length} upload{active.length === 1 ? "" : "s"}
-              {current ? ` · ${percent(current)}%` : active.every((u) => u.state === "paused") ? " · paused" : ""}
-            </button>
-          )}
-          {activeDown.length > 0 && (
-            <button className="pill pill-btn" title="Show the transfers" onClick={() => setPage({ name: "transfers" })}>
-              ↓ {activeDown.length} download{activeDown.length === 1 ? "" : "s"}
-              {currentDown
-                ? ` · ${percent(currentDown)}%`
-                : activeDown.every((d) => d.state === "paused")
-                  ? " · paused"
-                  : ""}
-            </button>
-          )}
+      <aside className="sidebar">
+        <div className="brand">
+          <i aria-hidden="true" />
+          Hazuki
         </div>
-      </nav>
+        <nav className="side-nav" aria-label="Main">
+          {NAV.filter(([name]) => name !== "transfers" || cloudEnabled || transferCount > 0).map(([name, label]) => {
+            const on = page.name === name || (name === "library" && page.name === "game");
+            return (
+              <button key={name} className={`side-link ${on ? "on" : ""}`} aria-current={on ? "page" : undefined} onClick={() => setPage({ name } as Page)}>
+                {label}
+                {name === "transfers" && transferCount > 0 && <span className="side-count">{transferCount}</span>}
+              </button>
+            );
+          })}
+        </nav>
 
+        {(active.length > 0 || activeDown.length > 0) && (
+          <div className="side-transfers">
+            {active.length > 0 && (
+              <button className="side-transfer" title="Show the transfers" onClick={() => setPage({ name: "transfers" })}>
+                ↑ {active.length} upload{active.length === 1 ? "" : "s"}
+                <span className="muted">
+                  {current ? `${percent(current)}%` : active.every((u) => u.state === "paused") ? "paused" : ""}
+                </span>
+              </button>
+            )}
+            {activeDown.length > 0 && (
+              <button className="side-transfer" title="Show the transfers" onClick={() => setPage({ name: "transfers" })}>
+                ↓ {activeDown.length} download{activeDown.length === 1 ? "" : "s"}
+                <span className="muted">
+                  {currentDown ? `${percent(currentDown)}%` : activeDown.every((d) => d.state === "paused") ? "paused" : ""}
+                </span>
+              </button>
+            )}
+          </div>
+        )}
+
+        <div className={`side-status ${status?.recording ? "rec" : status?.clientConnected ? "ok" : "off"}`} role="status">
+          <span className="dot" aria-hidden="true" />
+          <span>
+            {status?.recording
+              ? `Recording${status.champion ? ` · ${status.champion}` : ""}`
+              : status?.clientConnected
+                ? status.phase && status.phase !== "None"
+                  ? `Client connected · ${status.phase}`
+                  : "Client connected · waiting for a game"
+                : "League client not found"}
+          </span>
+        </div>
+      </aside>
+
+      <div className="content">
       <UpdateBanner recording={!!status?.recording} />
 
 
@@ -101,6 +110,7 @@ export default function App() {
       {page.name === "stats" && <StatsPage onOpenGame={(id) => setPage({ name: "game", id })} />}
       {page.name === "clips" && <ClipsPage onOpenGame={(id) => setPage({ name: "game", id })} />}
       {page.name === "transfers" && <TransfersPage onOpenGame={(id) => setPage({ name: "game", id })} />}
+      </div>
     </div>
   );
 }

@@ -153,6 +153,35 @@ function LpChange({ lp, title }: { lp: number; title?: string }) {
   );
 }
 
+/** Win rate, KDA, LP and size of the games shown. */
+function LibrarySummary({ games, bytes }: { games: GameSummary[]; bytes: number }) {
+  const t = tally(games);
+  const decided = t.wins + t.losses;
+  const k = games.reduce((sum, g) => sum + (g.kills ?? 0) + (g.assists ?? 0), 0);
+  const d = games.reduce((sum, g) => sum + (g.deaths ?? 0), 0);
+  const withKda = games.some((g) => g.kills != null);
+  return (
+    <div className="lib-kpis">
+      <div className="lib-kpi">
+        <span>Win rate · {games.length} game{games.length === 1 ? "" : "s"}</span>
+        <strong className="accent">{decided ? `${Math.round((t.wins / decided) * 100)}%` : "—"}</strong>
+      </div>
+      <div className="lib-kpi">
+        <span>KDA</span>
+        <strong>{withKda ? (k / Math.max(1, d)).toFixed(2) : "—"}</strong>
+      </div>
+      <div className="lib-kpi">
+        <span>Ranked LP</span>
+        <strong>{t.lp != null ? <LpChange lp={t.lp} /> : "—"}</strong>
+      </div>
+      <div className="lib-kpi">
+        <span>Recordings</span>
+        <strong>{bytes > 0 ? formatBytes(bytes) : "—"}</strong>
+      </div>
+    </div>
+  );
+}
+
 /** Session header; the record, LP and streaks count only the games the filters show. */
 /** Sessions opened or closed by hand, until the app closes (key: the session's first game). */
 const sessionOpen = new Map<string, boolean>();
@@ -454,6 +483,8 @@ export default function Library({ status, onOpen }: { status: Status | null; onO
             onChange={(e) => setSearch(e.target.value)}
           />
         </div>
+
+        {filtered.length > 0 && <LibrarySummary games={filtered} bytes={shownBytes} />}
 
         {filtered.length === 0 ? (
           <p className="muted empty">

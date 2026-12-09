@@ -1,25 +1,30 @@
+/* "Command" layout, Rose Quartz palette: warm near-black neutrals with a
+   slight pink bias. Rose quartz itself (#f7cac9) is too pale for text on
+   dark, so text and markers use a deeper rose; the pure tone goes to fills. */
 :root {
-  --bg: #0f1115;
-  --surface: #181b22;
-  --surface-2: #1f232c;
-  --border: #262a33;
-  --text: #e6e8ee;
-  --muted: #8a90a0;
-  --accent: #c8a2ff;
-  --ok: #4ade80;
-  --rec: #f87171;
-  --win: #60a5fa;
-  --loss: #f87171;
+  --bg: #131012;
+  --surface: #1b1619;
+  --surface-2: #241d21;
+  --border: #2f272b;
+  --text: #f1e9ec;
+  --muted: #9c8f95;
+  --faint: #6b5f65;
+  --accent: #f4a9b8;
+  --accent-soft: #f7cac9;
+  --ok: #7fd6b4;
+  --rec: #ff7262;
+  --win: #7fd6b4;
+  --loss: #ff7262;
 
-  --kill: #4ade80;
-  --multikill: #facc15;
-  --death: #f87171;
-  --assist: #60a5fa;
-  --objective: #c084fc;
-  --note: #fb923c;
+  --kill: #7fd6b4;
+  --multikill: #f2c27a;
+  --death: #ff7262;
+  --assist: #92a8d1;
+  --objective: #c9a3e8;
+  --note: #f2a65a;
 
-  font-family: Inter, "Segoe UI", system-ui, sans-serif;
-  font-size: 15px;
+  font-family: "Segoe UI Variable Text", "Segoe UI", Inter, system-ui, sans-serif;
+  font-size: 14px;
   line-height: 1.5;
   color: var(--text);
   background: var(--bg);
@@ -39,6 +44,154 @@ body {
 button {
   font: inherit;
   color: inherit;
+}
+
+/* ---------- shell: sidebar + content ---------- */
+.shell {
+  display: grid;
+  grid-template-columns: 216px minmax(0, 1fr);
+  min-height: 100vh;
+}
+
+.sidebar {
+  position: sticky;
+  top: 0;
+  height: 100vh;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 14px 10px;
+  border-right: 1px solid var(--border);
+  background: var(--bg);
+  overflow-y: auto;
+}
+
+.sidebar .brand {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  margin: 0;
+  padding: 4px 10px 16px;
+  font-size: 15px;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+  color: var(--text);
+}
+
+.sidebar .brand i {
+  width: 18px;
+  height: 18px;
+  border-radius: 5px;
+  background: linear-gradient(135deg, var(--accent-soft), var(--accent));
+}
+
+.side-nav {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.side-link {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 7px 10px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--muted);
+  text-align: left;
+  cursor: pointer;
+}
+
+.side-link:hover {
+  color: var(--text);
+  background: var(--surface-2);
+}
+
+.side-link.on {
+  color: var(--text);
+  background: color-mix(in srgb, var(--accent) 14%, var(--surface));
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+
+.side-count {
+  margin-left: auto;
+  font-size: 11px;
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+}
+
+.side-transfers {
+  display: grid;
+  gap: 4px;
+  margin-top: 16px;
+}
+
+.side-transfer {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.side-transfer:hover {
+  border-color: color-mix(in srgb, var(--accent) 50%, var(--border));
+}
+
+.side-status {
+  margin-top: auto;
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.side-status .dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  margin-top: 4px;
+  border-radius: 50%;
+  background: var(--faint);
+}
+
+.side-status.ok .dot {
+  background: var(--ok);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--ok) 20%, transparent);
+}
+
+.side-status.rec {
+  color: var(--text);
+  border-color: color-mix(in srgb, var(--rec) 50%, var(--border));
+}
+
+.side-status.rec .dot {
+  background: var(--rec);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--rec) 25%, transparent);
+  animation: rec-pulse 1.6s ease-in-out infinite;
+}
+
+@keyframes rec-pulse {
+  50% { opacity: 0.4; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .side-status.rec .dot { animation: none; }
+}
+
+.content {
+  min-width: 0;
 }
 
 .topbar {
@@ -151,8 +304,8 @@ h2 {
 }
 
 .btn {
-  padding: 3px 12px;
-  border-radius: 999px;
+  padding: 4px 12px;
+  border-radius: 6px;
   border: 1px solid var(--accent);
   background: transparent;
   color: var(--accent);
@@ -3716,4 +3869,74 @@ li:has(.clip-name-input) .clip-main {
 
 .card-toggle:hover h2 {
   color: var(--accent);
+}
+
+/* ---------- Command accents ---------- */
+.card {
+  border-radius: 8px;
+}
+
+.game-row:hover {
+  background: color-mix(in srgb, var(--accent) 6%, var(--surface-2));
+}
+
+.game-row:hover .game-main strong {
+  color: var(--accent);
+}
+
+.session-title strong {
+  color: color-mix(in srgb, var(--accent) 60%, var(--text));
+}
+
+.card h2,
+.card-head h2 {
+  letter-spacing: -0.01em;
+}
+
+/* Library summary strip */
+.lib-kpis {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 1px;
+  margin: 4px 0 6px;
+  background: var(--border);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  overflow: hidden;
+}
+
+.lib-kpi {
+  display: grid;
+  gap: 2px;
+  padding: 9px 14px;
+  background: var(--surface);
+}
+
+.lib-kpi span {
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.lib-kpi strong {
+  font-size: 18px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.lib-kpi strong.accent {
+  color: var(--accent);
+}
+
+/* Buttons: rose text, quieter border (rose borders everywhere were loud). */
+.btn {
+  border-color: color-mix(in srgb, var(--accent) 40%, var(--border));
+}
+
+.btn:hover:not(:disabled) {
+  border-color: var(--accent);
+}
+
+.lib-kpi strong .lp-tag {
+  font-size: inherit;
+  font-weight: inherit;
 }

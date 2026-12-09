@@ -10,13 +10,13 @@ const W = 1200;
 const H = 630;
 const FONT = '"Segoe UI", system-ui, sans-serif';
 const COLORS = {
-  bg: "#12141a",
-  panel: "#1b1e27",
-  text: "#e8eaf0",
-  muted: "#8b90a0",
-  win: "#3fb984",
-  loss: "#e05a5a",
-  accent: "#7c8cff",
+  bg: "#131012",
+  panel: "#1b1619",
+  text: "#f1e9ec",
+  muted: "#9c8f95",
+  win: "#7fd6b4",
+  loss: "#ff7262",
+  accent: "#f4a9b8",
 };
 
 const ROLE: Record<string, string> = { TOP: "Top", JUNGLE: "Jungle", MIDDLE: "Mid", BOTTOM: "Bot", UTILITY: "Support" };
