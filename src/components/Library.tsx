@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { DATES, RESULTS, type DateFilter, type ResultFilter } from "../viewOptions";
 import { ChampionIcon } from "./Icons";
-import { CloudCheck, CloudOff, StickyNote } from "lucide-react";
+import { ChevronDown, ChevronRight, CloudCheck, CloudOff, StickyNote } from "lucide-react";
 import { useCloudEnabled } from "../uploads";
 import {
   POSITIONS,
@@ -154,7 +154,22 @@ function LpChange({ lp, title }: { lp: number; title?: string }) {
 }
 
 /** Session header; the record, LP and streaks count only the games the filters show. */
-function SessionHead({ session: s, shown }: { session: Session; shown: GameSummary[] }) {
+/** Sessions opened or closed by hand, until the app closes (key: the session's first game). */
+const sessionOpen = new Map<string, boolean>();
+const sessionKey = (s: Session) => s.games[s.games.length - 1].id;
+const isToday = (t: number) => new Date(t).toDateString() === new Date().toDateString();
+
+function SessionHead({
+  session: s,
+  shown,
+  open,
+  onToggle,
+}: {
+  session: Session;
+  shown: GameSummary[];
+  open: boolean;
+  onToggle: () => void;
+}) {
   const day = new Date(s.start).toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short" });
   const time = (t: number) => new Date(t).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
   const count = s.games.length;
@@ -162,13 +177,14 @@ function SessionHead({ session: s, shown }: { session: Session; shown: GameSumma
   const filtered = shown.length < count;
   return (
     <li className="session-head">
-      <span className="session-title">
+      <button className="session-title" aria-expanded={open} onClick={onToggle} title={open ? "Hide these games" : "Show these games"}>
+        {open ? <ChevronDown size={16} className="session-chevron" /> : <ChevronRight size={16} className="session-chevron" />}
         <strong>{day}</strong>
         <span className="muted small">
           {time(s.start)}–{time(s.end)} · {count} game{count === 1 ? "" : "s"}
           {filtered ? ` (${shown.length} shown)` : ""}
         </span>
-      </span>
+      </button>
       {t.wins + t.losses > 0 && (
         <span className="session-record num" title={filtered ? "Only the games shown" : undefined}>
           <span className="win-text">{t.wins}W</span> <span className="loss-text">{t.losses}L</span>
@@ -334,6 +350,15 @@ export default function Library({ status, onOpen }: { status: Status | null; onO
   const shownSessions = sessions
     .map((sess) => ({ ...sess, shown: sess.games.filter((g) => filteredIds.has(g.id)) }))
     .filter((sess) => sess.shown.length > 0);
+  // Today's sessions start open, older ones closed; with a filter or search
+  // on, all start open so the matches aren't hidden.
+  const [, rerender] = useState(0);
+  const narrowed = matching.length < games.length;
+  const isOpen = (sess: Session) => sessionOpen.get(sessionKey(sess)) ?? (narrowed || isToday(sess.end));
+  const toggleSession = (sess: Session) => {
+    sessionOpen.set(sessionKey(sess), !isOpen(sess));
+    rerender((n) => n + 1);
+  };
 
   return (
     <main className="app">
@@ -438,8 +463,14 @@ export default function Library({ status, onOpen }: { status: Status | null; onO
           <ul className="game-list">
             {grouped
               ? shownSessions.flatMap((sess) => [
-                  <SessionHead key={`s-${sess.games[0].id}`} session={sess} shown={sess.shown} />,
-                  ...sess.shown.map(gameItem),
+                  <SessionHead
+                    key={`s-${sessionKey(sess)}`}
+                    session={sess}
+                    shown={sess.shown}
+                    open={isOpen(sess)}
+                    onToggle={() => toggleSession(sess)}
+                  />,
+                  ...(isOpen(sess) ? sess.shown.map(gameItem) : []),
                 ])
               : filtered.map(gameItem)}
           </ul>
