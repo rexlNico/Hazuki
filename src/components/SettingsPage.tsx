@@ -39,7 +39,7 @@ const RESOLUTIONS: [number, number][] = [
 const MODES: [keyof Settings["modes"], string][] = [
   ["ranked", "Ranked (Solo/Duo, Flex)"],
   ["normal", "Normals (Draft, Blind, Quickplay, Swiftplay)"],
-  ["aram", "ARAM"],
+  ["aram", "ARAM & ARAM Mayhem"],
   ["arena", "Arena"],
   ["coop", "Co-op vs AI"],
   ["practice", "Practice Tool"],

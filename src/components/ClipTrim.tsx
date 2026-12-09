@@ -139,15 +139,73 @@ export default function ClipTrim({
     }
   };
 
+  /** Drag one end of the part; the video follows so the frame shows. */
+  const dragEnd = (which: "start" | "end") => (e: React.PointerEvent<HTMLSpanElement>) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const handle = e.currentTarget;
+    const track = handle.parentElement;
+    if (!track) return;
+    handle.setPointerCapture(e.pointerId);
+    videoRef.current?.pause();
+    let [a, b] = [from, to];
+    const move = (ev: PointerEvent) => {
+      const rect = track.getBoundingClientRect();
+      const t = Math.min(length, Math.max(0, ((ev.clientX - rect.left) / rect.width) * length));
+      if (which === "start") {
+        a = Math.min(t, b - MIN_PART);
+        setFrom(a);
+      } else {
+        b = Math.max(t, a + MIN_PART);
+        setTo(b);
+      }
+      const v = videoRef.current;
+      if (v) v.currentTime = which === "start" ? a : b;
+    };
+    const up = () => {
+      handle.removeEventListener("pointermove", move);
+      handle.removeEventListener("pointerup", up);
+      handle.removeEventListener("pointercancel", up);
+    };
+    handle.addEventListener("pointermove", move);
+    handle.addEventListener("pointerup", up);
+    handle.addEventListener("pointercancel", up);
+  };
+
   const pct = (t: number) => `${(Math.min(Math.max(t / (length || 1), 0), 1) * 100).toFixed(2)}%`;
   const gifTooLong = part > GIF_MAX_SECONDS + 0.05;
   const gifMb = Math.max(1, Math.round(part * (GIF_SIZES.find(([h]) => h === gifSize)?.[2] ?? 2)));
 
   return (
     <div className="trim-bar">
-      <div className="trim-track" aria-hidden>
+      <div
+        className="trim-track"
+        title="Click to jump there; drag the yellow handles to set the part"
+        onPointerDown={(e) => {
+          if (e.button !== 0) return;
+          const v = videoRef.current;
+          const rect = e.currentTarget.getBoundingClientRect();
+          if (v) v.currentTime = Math.min(length, Math.max(0, ((e.clientX - rect.left) / rect.width) * length));
+        }}
+      >
         <div className="trim-sel" style={{ left: pct(from), width: `calc(${pct(to)} - ${pct(from)})` }} />
         <div className="trim-head" style={{ left: pct(now) }} />
+        {(["start", "end"] as const).map((which) => {
+          const t = which === "start" ? from : to;
+          return (
+            <span
+              key={which}
+              className={`range-handle ${which}`}
+              style={{ left: pct(t) }}
+              role="slider"
+              aria-label={which === "start" ? "Part start" : "Part end"}
+              aria-valuenow={Number(t.toFixed(1))}
+              title={`${which === "start" ? "Start" : "End"} ${stamp(t)} (drag to move)`}
+              onPointerDown={dragEnd(which)}
+            />
+          );
+        })}
       </div>
       <div className="trim-controls">
         <button className="btn ghost small" onClick={markStart} title="Start the part here (I)">

@@ -3380,9 +3380,16 @@ button.cloud-btn:hover {
 
 .trim-track {
   position: relative;
-  height: 6px;
-  border-radius: 3px;
+  height: 8px;
+  margin: 6px 7px;
+  border-radius: 4px;
   background: var(--border);
+  cursor: pointer;
+}
+
+.trim-track .range-handle::after {
+  height: 16px;
+  margin-top: -8px;
 }
 
 .trim-sel {
@@ -3557,4 +3564,70 @@ li:has(.clip-name-input) .clip-actions {
 li:has(.clip-name-input) .clip-main {
   flex: 1;
   min-width: 0;
+}
+
+/* Draggable ends of the clip range (timeline and the Clips tab trim bar). */
+.range-handle {
+  position: absolute;
+  top: -4px;
+  bottom: -4px;
+  width: 14px;
+  margin-left: -7px;
+  cursor: ew-resize;
+  z-index: 4;
+  touch-action: none;
+}
+
+.range-handle::before {
+  content: "";
+  position: absolute;
+  left: 5px;
+  top: 0;
+  bottom: 0;
+  width: 4px;
+  border-radius: 2px;
+  background: var(--multikill);
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.45);
+}
+
+.range-handle::after {
+  content: "";
+  position: absolute;
+  left: 2px;
+  top: 50%;
+  width: 10px;
+  height: 18px;
+  margin-top: -9px;
+  border-radius: 3px;
+  background: var(--multikill);
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.45);
+}
+
+.range-handle:hover::before,
+.range-handle:hover::after {
+  background: #fde68a;
+}
+
+/* Clips tab: the list is narrow, so the buttons show on hover and the name
+   gets the full width the rest of the time. */
+.clips-row {
+  position: relative;
+}
+
+.clips-row .clip-actions {
+  position: absolute;
+  right: 0;
+  top: 50%;
+  transform: translateY(-50%);
+  padding-left: 24px;
+  background: linear-gradient(to right, transparent, var(--surface) 24px);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.12s;
+}
+
+.clips-row:hover .clip-actions,
+.clips-row:focus-within .clip-actions {
+  opacity: 1;
+  pointer-events: auto;
 }

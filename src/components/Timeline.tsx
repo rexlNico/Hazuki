@@ -17,6 +17,8 @@ const LANE_PX = 24;
 const ZOOM_STEP = 1.5;
 const TICK_STEPS = [5, 10, 15, 30, 60, 120, 300, 600, 900];
 const MIN_TICK_PX = 64;
+/** Shortest clip range the handles allow, in seconds. */
+const MIN_RANGE = 1;
 /** Don't auto-follow the playhead right after the user scrolled. */
 const FOLLOW_PAUSE_MS = 3000;
 
@@ -47,8 +49,10 @@ export default function Timeline(props: {
   /** Note markers (video seconds). */
   notes?: { time: number; text: string }[];
   onSeek: (t: number) => void;
+  /** Makes the clip range's ends draggable. */
+  onRangeChange?: (r: Span) => void;
 }) {
-  const { duration, time, highlights, moments, range, notes = [], onSeek } = props;
+  const { duration, time, highlights, moments, range, notes = [], onSeek, onRangeChange } = props;
   const scroller = useRef<HTMLDivElement>(null);
   const [viewWidth, setViewWidth] = useState(0);
   const [zoom, setZoom] = useState(1);
@@ -149,6 +153,36 @@ export default function Timeline(props: {
 
   const span = (r: Span) => ({ left: x(r.start), width: Math.max(2, x(r.end) - x(r.start)) });
 
+  /** Drag one end of the clip range; the video follows so the frame shows. */
+  const dragEnd = (which: "start" | "end") => (e: React.PointerEvent<HTMLSpanElement>) => {
+    if (!range || !onRangeChange || e.button !== 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const handle = e.currentTarget;
+    const track = handle.closest(".timeline") as HTMLElement | null;
+    if (!track) return;
+    handle.setPointerCapture(e.pointerId);
+    let current = { start: range.start, end: range.end };
+    const move = (ev: PointerEvent) => {
+      const rect = track.getBoundingClientRect();
+      const t = Math.min(duration, Math.max(0, ((ev.clientX - rect.left) / rect.width) * duration));
+      current =
+        which === "start"
+          ? { start: Math.min(t, current.end - MIN_RANGE), end: current.end }
+          : { start: current.start, end: Math.max(t, current.start + MIN_RANGE) };
+      onRangeChange(current);
+      onSeek(current[which]);
+    };
+    const up = () => {
+      handle.removeEventListener("pointermove", move);
+      handle.removeEventListener("pointerup", up);
+      handle.removeEventListener("pointercancel", up);
+    };
+    handle.addEventListener("pointermove", move);
+    handle.addEventListener("pointerup", up);
+    handle.addEventListener("pointercancel", up);
+  };
+
   return (
     <div className="timeline-wrap">
       <div
@@ -173,6 +207,21 @@ export default function Timeline(props: {
               <span key={i} className={`segment ${h.best ? "best" : ""}`} style={span(h)} />
             ))}
             {range && <span className="segment edit-range" style={span(range)} />}
+            {range &&
+              onRangeChange &&
+              (["start", "end"] as const).map((which) => (
+                <span
+                  key={which}
+                  className={`range-handle ${which}`}
+                  style={{ left: x(range[which]) }}
+                  role="slider"
+                  aria-label={which === "start" ? "Clip start" : "Clip end"}
+                  aria-valuenow={Math.round(range[which])}
+                  title={`${which === "start" ? "Clip start" : "Clip end"} ${formatTime(range[which])} (drag to move)`}
+                  onPointerDown={dragEnd(which)}
+                  onClick={(e) => e.stopPropagation()}
+                />
+              ))}
             {notes.map((n, i) => (
               <button
                 key={`n${i}`}

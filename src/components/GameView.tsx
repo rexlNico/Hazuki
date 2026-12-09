@@ -508,6 +508,7 @@ function GameBody({ detail, reload }: { detail: GameDetail; reload: () => void }
                 range={range}
                 notes={markers}
                 onSeek={userSeek}
+                onRangeChange={setRange}
               />
             )}
 

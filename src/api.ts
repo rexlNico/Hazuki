@@ -625,6 +625,7 @@ export const QUEUES: Record<number, string> = {
   900: "ARURF",
   1700: "Arena",
   1900: "URF",
+  2400: "ARAM Mayhem",
   3140: "Practice Tool",
 };
 
