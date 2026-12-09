@@ -10,9 +10,9 @@ interface Span {
 }
 
 /** Marker diameter plus a small gap. */
-const MARKER_PX = 10;
+const MARKER_PX = 22;
 const MAX_LANES = 3;
-const LANE_PX = 10;
+const LANE_PX = 24;
 /** Zoom steps; the largest shows about a minute across the view. */
 const ZOOM_STEP = 1.5;
 const TICK_STEPS = [5, 10, 15, 30, 60, 120, 300, 600, 900];
@@ -134,12 +134,16 @@ export default function Timeline(props: {
   };
 
   const xs = useMemo(
-    () => moments.map((m) => (Math.min(duration, Math.max(0, m.videoTime)) / duration) * width),
+    // Kept a half icon inside the ends, so none sticks out (that made a scrollbar).
+    () =>
+      moments.map((m) =>
+        Math.min(width - MARKER_PX / 2, Math.max(MARKER_PX / 2, (Math.min(duration, Math.max(0, m.videoTime)) / duration) * width)),
+      ),
     [moments, duration, width],
   );
   const lanes = useMemo(() => assignLanes(xs), [xs]);
   const laneCount = Math.max(1, ...lanes.map((l) => l + 1));
-  const trackHeight = Math.max(38, laneCount * LANE_PX + 18);
+  const trackHeight = Math.max(40, laneCount * LANE_PX + 12);
   // Rows of dots, centred in the track.
   const laneTop = (trackHeight - laneCount * LANE_PX) / 2;
 
@@ -188,7 +192,7 @@ export default function Timeline(props: {
   return (
     <div className="timeline-wrap">
       <div
-        className="timeline-scroll"
+        className={`timeline-scroll ${zoom <= 1.001 ? "fit" : ""}`}
         ref={scroller}
         onScroll={() => {
           if (programmatic.current) programmatic.current = false;

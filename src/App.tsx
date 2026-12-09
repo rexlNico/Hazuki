@@ -25,11 +25,11 @@ import "./command.css";
 
 /** Sidebar entries; Transfers only shows with cloud backup on or transfers running. */
 const NAV = [
-  ["library", "Library", ""],
-  ["clips", "Clips", "G C"],
-  ["stats", "Stats", "G S"],
-  ["transfers", "Transfers", "G T"],
-  ["settings", "Settings", ","],
+  ["library", "Library"],
+  ["clips", "Clips"],
+  ["stats", "Stats"],
+  ["transfers", "Transfers"],
+  ["settings", "Settings"],
 ] as const;
 
 /** How many champions and queues the sidebar offers as quick filters. */
@@ -92,28 +92,14 @@ export default function App() {
   }, []);
 
 
-  // Preview keys: G then L / C / S / T opens a page, "," the settings,
-  // Ctrl+K the library search.
+  // Ctrl+K jumps to the library search.
   useEffect(() => {
-    let chord = 0;
     const onKey = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
         setPage({ name: "library" });
         requestAnimationFrame(() => document.getElementById("lib-search")?.focus());
-        return;
       }
-      const t = e.target as HTMLElement | null;
-      if (e.ctrlKey || e.altKey || e.metaKey || t?.closest("input, textarea, select, [contenteditable]")) return;
-      const key = e.key.toLowerCase();
-      if (Date.now() - chord < 1200) {
-        chord = 0;
-        const to = ({ l: "library", c: "clips", s: "stats", t: "transfers" } as const)[key as "l"];
-        if (to) setPage({ name: to });
-        return;
-      }
-      if (key === "g") chord = Date.now();
-      else if (e.key === ",") setPage({ name: "settings" });
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -134,7 +120,7 @@ export default function App() {
           <i aria-hidden="true" />
           Hazuki
         </div>
-        {NAV.filter(([name]) => name !== "transfers" || cloudEnabled || transferCount > 0).map(([name, label, kbd]) => {
+        {NAV.filter(([name]) => name !== "transfers" || cloudEnabled || transferCount > 0).map(([name, label]) => {
           const on = page.name === name || (name === "library" && page.name === "game");
           return (
             <button
@@ -148,9 +134,7 @@ export default function App() {
                 <span className="count">{games.length}</span>
               ) : name === "transfers" && transferCount > 0 ? (
                 <span className="count">{transferCount}</span>
-              ) : (
-                <kbd>{kbd}</kbd>
-              )}
+              ) : null}
             </button>
           );
         })}

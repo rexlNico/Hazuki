@@ -891,6 +891,11 @@ table.games {
   border-radius: 6px;
 }
 
+/* Not zoomed in: nothing to scroll, so no scrollbar under the track. */
+.timeline-scroll.fit {
+  overflow-x: hidden;
+}
+
 .timeline-axis,
 .timeline-zoom {
   display: none;
@@ -912,36 +917,12 @@ table.games {
   border-right: 2px solid var(--acc);
 }
 
+/* Event icons, centred on their row (the track centres the rows). */
 .timeline .marker {
-  width: 8px;
-  height: 8px;
-  margin: -4px 0 0 -4px;
-  border: 0;
-}
-
-.timeline .marker svg {
-  display: none;
-}
-
-.timeline .marker:hover {
-  transform: scale(1.6);
-}
-
-.timeline .marker.kill,
-.timeline .marker.multikill {
-  --c: var(--win);
-}
-
-.timeline .marker.death {
-  --c: var(--loss);
-}
-
-.timeline .marker.assist {
-  --c: var(--acc);
-}
-
-.timeline .marker.objective {
-  --c: var(--obj);
+  margin: -11px 0 0 -11px;
+  width: 22px;
+  height: 22px;
+  border-width: 2px;
 }
 
 .timeline .playhead {
