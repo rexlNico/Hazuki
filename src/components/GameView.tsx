@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ChevronLeft, ChevronRight, Copy, ExternalLink, FolderOpen, Keyboard, LoaderCircle, Pencil, Plus, RotateCcw, Scissors, Send, Skull, Star, Trash2, VideoOff, X } from "lucide-react";
+import { ChevronDown, ChevronLeft, ChevronRight, Copy, ExternalLink, FolderOpen, Keyboard, LoaderCircle, Pencil, Plus, RotateCcw, Scissors, Send, Skull, Star, Trash2, VideoOff, X } from "lucide-react";
 import { ChampionIcon, ClipKindIcon, ItemIcon, MomentIcon } from "./Icons";
 import Timeline from "./Timeline";
 import VideoPlayer, { isTyping } from "./VideoPlayer";
@@ -126,6 +126,17 @@ export default function GameView({ id, onBack }: { id: string; onBack: () => voi
       {detail && <GameBody detail={detail} reload={reload} />}
     </main>
   );
+}
+
+/** The highlights list on the game page is open (closed by default). */
+const HIGHLIGHTS_OPEN_KEY = "hazuki.game.highlightsOpen";
+
+function loadHighlightsOpen() {
+  try {
+    return localStorage.getItem(HIGHLIGHTS_OPEN_KEY) === "1";
+  } catch {
+    return false;
+  }
 }
 
 /** Matches `storage::KEEP_DOWNLOADED_DAYS`. */
@@ -887,6 +898,15 @@ function HighlightList(props: {
   const { highlights, current, canSeek, onSeek, onEdit } = props;
   const bestCount = highlights.filter((h) => h.best).length;
   const [onlyBest, setOnlyBest] = useState(false);
+  const [open, setOpen] = useState(loadHighlightsOpen);
+  const toggle = () => {
+    setOpen(!open);
+    try {
+      localStorage.setItem(HIGHLIGHTS_OPEN_KEY, open ? "0" : "1");
+    } catch {
+      /* not remembered */
+    }
+  };
   if (highlights.length === 0) {
     return <p className="muted card">No highlights in this game.</p>;
   }
@@ -894,8 +914,12 @@ function HighlightList(props: {
   return (
     <section className="card">
       <div className="card-head">
-        <h2>Highlights</h2>
-        {bestCount > 0 && (
+        <button className="card-toggle" aria-expanded={open} onClick={toggle}>
+          {open ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
+          <h2>Highlights</h2>
+          <span className="muted small">{highlights.length}</span>
+        </button>
+        {open && bestCount > 0 && (
           <div className="segmented small" role="group" aria-label="Show">
             <button className={!onlyBest ? "active" : ""} onClick={() => setOnlyBest(false)}>
               All {highlights.length}
@@ -906,6 +930,7 @@ function HighlightList(props: {
           </div>
         )}
       </div>
+      {open && (
       <ul className="highlights">
         {shown.map(([h, i]) => (
           <li key={i} className={`highlight-row ${i === current ? "active" : ""} ${h.best ? "best" : ""}`}>
@@ -942,6 +967,7 @@ function HighlightList(props: {
           </li>
         ))}
       </ul>
+      )}
     </section>
   );
 }
