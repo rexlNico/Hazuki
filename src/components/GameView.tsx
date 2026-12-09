@@ -128,15 +128,24 @@ export default function GameView({ id, onBack }: { id: string; onBack: () => voi
   );
 }
 
-/** The highlights list on the game page is open (closed by default). */
-const HIGHLIGHTS_OPEN_KEY = "hazuki.game.highlightsOpen";
-
-function loadHighlightsOpen() {
-  try {
-    return localStorage.getItem(HIGHLIGHTS_OPEN_KEY) === "1";
-  } catch {
-    return false;
-  }
+/** Whether a list on the game page is open; closed by default, remembered under `key`. */
+function useOpenList(key: string): [boolean, () => void] {
+  const [open, setOpen] = useState(() => {
+    try {
+      return localStorage.getItem(key) === "1";
+    } catch {
+      return false;
+    }
+  });
+  const toggle = () => {
+    setOpen(!open);
+    try {
+      localStorage.setItem(key, open ? "0" : "1");
+    } catch {
+      /* not remembered */
+    }
+  };
+  return [open, toggle];
 }
 
 /** Matches `storage::KEEP_DOWNLOADED_DAYS`. */
@@ -663,14 +672,6 @@ function GameBody({ detail, reload }: { detail: GameDetail; reload: () => void }
           </>
         )}
 
-        <HighlightList
-          highlights={highlights}
-          current={playingClip ? -1 : current}
-          canSeek={!!detail.videoPath}
-          onSeek={userSeek}
-          onEdit={(h) => setRange({ start: h.start, end: h.end })}
-        />
-
         {deaths.length > 0 && (
           <DeathList
             deaths={deaths}
@@ -679,6 +680,14 @@ function GameBody({ detail, reload }: { detail: GameDetail; reload: () => void }
             onReview={reviewDeath}
           />
         )}
+
+        <HighlightList
+          highlights={highlights}
+          current={playingClip ? -1 : current}
+          canSeek={!!detail.videoPath}
+          onSeek={userSeek}
+          onEdit={(h) => setRange({ start: h.start, end: h.end })}
+        />
       </section>
 
       <aside className="stats-col">
@@ -719,12 +728,18 @@ function DeathList(props: {
   onReview: (i: number) => void;
 }) {
   const { deaths, current, canSeek, onReview } = props;
+  const [open, toggle] = useOpenList("hazuki.game.deathsOpen");
   return (
     <section className="card">
       <div className="card-head">
-        <h2>Deaths</h2>
-        <span className="muted small">Each one plays from {REVIEW_BEFORE}s before and pauses just after</span>
+        <button className="card-toggle" aria-expanded={open} onClick={toggle}>
+          {open ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
+          <h2>Deaths</h2>
+          <span className="muted small">{deaths.length}</span>
+        </button>
+        {open && <span className="muted small">Each one plays from {REVIEW_BEFORE}s before and pauses just after</span>}
       </div>
+      {open && (
       <ul className="highlights">
         {deaths.map((d, i) => (
           <li key={i} className={`highlight-row ${i === current ? "active" : ""}`}>
@@ -741,6 +756,7 @@ function DeathList(props: {
           </li>
         ))}
       </ul>
+      )}
     </section>
   );
 }
@@ -898,15 +914,7 @@ function HighlightList(props: {
   const { highlights, current, canSeek, onSeek, onEdit } = props;
   const bestCount = highlights.filter((h) => h.best).length;
   const [onlyBest, setOnlyBest] = useState(false);
-  const [open, setOpen] = useState(loadHighlightsOpen);
-  const toggle = () => {
-    setOpen(!open);
-    try {
-      localStorage.setItem(HIGHLIGHTS_OPEN_KEY, open ? "0" : "1");
-    } catch {
-      /* not remembered */
-    }
-  };
+  const [open, toggle] = useOpenList("hazuki.game.highlightsOpen");
   if (highlights.length === 0) {
     return <p className="muted card">No highlights in this game.</p>;
   }
