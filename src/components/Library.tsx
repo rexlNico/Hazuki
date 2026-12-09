@@ -79,13 +79,42 @@ interface Session {
   games: GameSummary[];
   start: number;
   end: number;
+}
+
+interface Tally {
   wins: number;
   losses: number;
   /** Longest run of losses / wins in a row. */
   lossStreak: number;
   winStreak: number;
-  /** The session ended on this many losses in a row. */
+  /** The list ends on this many losses in a row. */
   endsOnLosses: number;
+  /** LP won or lost, over the games that have it (null when none do). */
+  lp: number | null;
+}
+
+/** Wins, losses, streaks and LP of some games (newest first). */
+function tally(games: GameSummary[]): Tally {
+  let run = 0,
+    runKind = "",
+    lossStreak = 0,
+    winStreak = 0;
+  for (const g of [...games].reverse()) {
+    if (g.result !== "Win" && g.result !== "Lose") continue;
+    run = g.result === runKind ? run + 1 : 1;
+    runKind = g.result;
+    if (runKind === "Lose") lossStreak = Math.max(lossStreak, run);
+    else winStreak = Math.max(winStreak, run);
+  }
+  const lpGames = games.filter((g) => g.lpChange != null);
+  return {
+    wins: games.filter((g) => g.result === "Win").length,
+    losses: games.filter((g) => g.result === "Lose").length,
+    lossStreak,
+    winStreak,
+    endsOnLosses: runKind === "Lose" ? run : 0,
+    lp: lpGames.length ? lpGames.reduce((sum, g) => sum + (g.lpChange ?? 0), 0) : null,
+  };
 }
 
 const endOf = (g: GameSummary) => Date.parse(g.endedAt ?? g.startedAt);
@@ -99,30 +128,11 @@ function groupSessions(games: GameSummary[]): Session[] {
     if (later && Date.parse(later.startedAt) - endOf(g) <= SESSION_GAP_MS) current.push(g);
     else out.push([g]);
   }
-  return out.map((list) => {
-    const chrono = [...list].reverse();
-    let run = 0,
-      runKind = "",
-      lossStreak = 0,
-      winStreak = 0;
-    for (const g of chrono) {
-      if (g.result !== "Win" && g.result !== "Lose") continue;
-      run = g.result === runKind ? run + 1 : 1;
-      runKind = g.result;
-      if (runKind === "Lose") lossStreak = Math.max(lossStreak, run);
-      else winStreak = Math.max(winStreak, run);
-    }
-    return {
-      games: list,
-      start: Date.parse(chrono[0].startedAt),
-      end: endOf(list[0]),
-      wins: list.filter((g) => g.result === "Win").length,
-      losses: list.filter((g) => g.result === "Lose").length,
-      lossStreak,
-      winStreak,
-      endsOnLosses: runKind === "Lose" ? run : 0,
-    };
-  });
+  return out.map((list) => ({
+    games: list,
+    start: Date.parse(list[list.length - 1].startedAt),
+    end: endOf(list[0]),
+  }));
 }
 
 function loadSessionsOn() {
@@ -143,36 +153,37 @@ function LpChange({ lp, title }: { lp: number; title?: string }) {
   );
 }
 
-function SessionHead({ session: s, shown }: { session: Session; shown: number }) {
+/** Session header; the record, LP and streaks count only the games the filters show. */
+function SessionHead({ session: s, shown }: { session: Session; shown: GameSummary[] }) {
   const day = new Date(s.start).toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short" });
   const time = (t: number) => new Date(t).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
   const count = s.games.length;
-  const lpGames = s.games.filter((g) => g.lpChange != null);
-  const lp = lpGames.reduce((sum, g) => sum + (g.lpChange ?? 0), 0);
+  const t = tally(shown);
+  const filtered = shown.length < count;
   return (
     <li className="session-head">
       <span className="session-title">
         <strong>{day}</strong>
         <span className="muted small">
           {time(s.start)}–{time(s.end)} · {count} game{count === 1 ? "" : "s"}
-          {shown < count ? ` (${shown} shown)` : ""}
+          {filtered ? ` (${shown.length} shown)` : ""}
         </span>
       </span>
-      {s.wins + s.losses > 0 && (
-        <span className="session-record num">
-          <span className="win-text">{s.wins}W</span> <span className="loss-text">{s.losses}L</span>
-          {lpGames.length > 0 && <> · <LpChange lp={lp} /></>}
+      {t.wins + t.losses > 0 && (
+        <span className="session-record num" title={filtered ? "Only the games shown" : undefined}>
+          <span className="win-text">{t.wins}W</span> <span className="loss-text">{t.losses}L</span>
+          {t.lp != null && <> · <LpChange lp={t.lp} /></>}
         </span>
       )}
-      {s.lossStreak >= TILT_STREAK ? (
+      {t.lossStreak >= TILT_STREAK ? (
         <span
           className="pill bad"
-          title={s.endsOnLosses >= TILT_STREAK ? "The session ended on a losing streak" : "Longest losing streak this session"}
+          title={t.endsOnLosses >= TILT_STREAK ? "The session ended on a losing streak" : "Longest losing streak this session"}
         >
-          {s.lossStreak} losses in a row
+          {t.lossStreak} losses in a row
         </span>
-      ) : s.winStreak >= TILT_STREAK ? (
-        <span className="pill ok">{s.winStreak} wins in a row</span>
+      ) : t.winStreak >= TILT_STREAK ? (
+        <span className="pill ok">{t.winStreak} wins in a row</span>
       ) : null}
     </li>
   );
@@ -427,7 +438,7 @@ export default function Library({ status, onOpen }: { status: Status | null; onO
           <ul className="game-list">
             {grouped
               ? shownSessions.flatMap((sess) => [
-                  <SessionHead key={`s-${sess.games[0].id}`} session={sess} shown={sess.shown.length} />,
+                  <SessionHead key={`s-${sess.games[0].id}`} session={sess} shown={sess.shown} />,
                   ...sess.shown.map(gameItem),
                 ])
               : filtered.map(gameItem)}

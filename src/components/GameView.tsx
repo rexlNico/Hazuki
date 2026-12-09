@@ -139,14 +139,14 @@ function GameTitle({ detail: { record: r, rankLine } }: { detail: GameDetail }) 
       <span className={`pill ${r.result === "Win" ? "win" : r.result === "Lose" ? "loss" : ""}`}>
         {r.result ?? "No result"}
       </span>
-      <span className="muted">
-        {queueName(r.queueId)} · {new Date(r.startedAt).toLocaleString()}
-      </span>
       {rankLine && (
         <span className={`pill lp-tag ${rankLine.startsWith("+") ? "win" : rankLine.startsWith("−") ? "loss" : ""}`}>
           {rankLine}
         </span>
       )}
+      <span className="muted">
+        {queueName(r.queueId)} · {new Date(r.startedAt).toLocaleString()}
+      </span>
       {r.downloadedAt && !r.videoRemoved && Date.now() - Date.parse(r.downloadedAt) < KEEP_DOWNLOADED_DAYS * 86_400_000 && (
         <span className="pill" title="Downloaded from the cloud: storage cleanup leaves it alone for a week">
           Kept until{" "}
