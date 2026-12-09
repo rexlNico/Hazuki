@@ -2,22 +2,28 @@
 //!
 //! Small files are a single `PUT`. Larger files use Nextcloud's chunked
 //! upload v2 (`MKCOL` an upload folder, `PUT` numbered chunks, `MOVE .file`
-//! into place), which avoids server/proxy request-size limits and lets the
-//! upload pause between chunks.
+//! into place), which avoids server/proxy request-size limits.
+//!
+//! Pauses (a game starting, or the user) close the connection instead of
+//! keeping a request open for the whole game. The upload folder is named
+//! after the file, so a chunked upload continues with the chunks the server
+//! doesn't have yet: after a pause, a network error or a restart. Downloads
+//! continue from the partial file with a `Range` request.
 
 use std::path::Path;
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use reqwest::{Method, StatusCode};
-use tokio::io::AsyncReadExt;
+use tokio::io::{AsyncReadExt, AsyncSeekExt};
 use tokio::sync::OnceCell;
 
-use super::control::{SLICE, UploadControl};
+use super::control::{Held, SLICE, UploadControl};
 use super::{NextcloudSettings, Progress};
 
-/// Files above this use chunked upload; also the chunk size.
-const DEFAULT_CHUNK: usize = 50 * 1024 * 1024;
+/// Files above this use chunked upload; also the chunk size. At most this
+/// much is sent again when a pause interrupts a chunk.
+const DEFAULT_CHUNK: usize = 20 * 1024 * 1024;
 
 pub struct Nextcloud {
     http: reqwest::Client,
@@ -146,36 +152,64 @@ impl Nextcloud {
         Ok(())
     }
 
-    /// `GET` a file into `local`.
+    /// `GET` a file into `local`. A partial `local` from an earlier attempt
+    /// is continued with a `Range` request; pauses close the connection and
+    /// continue afterwards.
     pub async fn download(&self, remote: &str, local: &Path, progress: Progress, control: &UploadControl) -> Result<()> {
         use tokio::io::AsyncWriteExt;
         let url = self.files_url(remote).await?;
-        let mut res = self.request(Method::GET, &url).send().await.context("cannot reach Nextcloud")?;
-        match res.status() {
-            StatusCode::NOT_FOUND => bail!("the file is no longer in the cloud"),
-            s if !s.is_success() => bail!("download failed: {s}"),
-            _ => {}
+        loop {
+            control.wait_while_held().await?;
+            let have = tokio::fs::metadata(local).await.map_or(0, |m| m.len());
+            let mut req = self.request(Method::GET, &url);
+            if have > 0 {
+                req = req.header("Range", format!("bytes={have}-"));
+            }
+            let mut res = req.send().await.context("cannot reach Nextcloud")?;
+            let (mut file, mut done, total) = match res.status() {
+                StatusCode::NOT_FOUND => bail!("the file is no longer in the cloud"),
+                // Everything is already here.
+                StatusCode::RANGE_NOT_SATISFIABLE if have > 0 => {
+                    progress(have, have);
+                    return Ok(());
+                }
+                StatusCode::PARTIAL_CONTENT => {
+                    let file = tokio::fs::OpenOptions::new().append(true).open(local).await?;
+                    (file, have, have + res.content_length().unwrap_or(0))
+                }
+                s if s.is_success() => (tokio::fs::File::create(local).await?, 0, res.content_length().unwrap_or(0)),
+                s => bail!("download failed: {s}"),
+            };
+            progress(done, total);
+            let mut paused = false;
+            while let Some(chunk) = res.chunk().await.context("download interrupted")? {
+                match control.acquire_or_hold(chunk.len()).await {
+                    Err(e) if e.is::<Held>() => {
+                        paused = true;
+                        break;
+                    }
+                    other => other?,
+                }
+                file.write_all(&chunk).await?;
+                done += chunk.len() as u64;
+                progress(done, total.max(done));
+            }
+            file.flush().await?;
+            if paused {
+                // Drop the connection; continue from `done` after the pause.
+                continue;
+            }
+            progress(done, done);
+            return Ok(());
         }
-        let total = res.content_length().unwrap_or(0);
-        let mut file = tokio::fs::File::create(local).await?;
-        let mut done = 0u64;
-        progress(0, total);
-        while let Some(chunk) = res.chunk().await.context("download interrupted")? {
-            control.acquire(chunk.len()).await?;
-            file.write_all(&chunk).await?;
-            done += chunk.len() as u64;
-            progress(done, total.max(done));
-        }
-        file.flush().await?;
-        progress(done, done);
-        Ok(())
     }
 
     pub async fn upload(&self, local: &Path, remote: &str, progress: Progress, control: &UploadControl) -> Result<()> {
         let mut file = tokio::fs::File::open(local)
             .await
             .with_context(|| format!("cannot open {}", local.display()))?;
-        let total = file.metadata().await?.len();
+        let meta = file.metadata().await?;
+        let total = meta.len();
         if let Some((dir, _)) = remote.rsplit_once('/') {
             self.ensure_dirs(dir).await?;
         } else {
@@ -186,58 +220,88 @@ impl Nextcloud {
         if total as usize <= self.chunk_size {
             let mut data = Vec::with_capacity(total as usize);
             file.read_to_end(&mut data).await?;
-            let body = throttled_body(data, control.clone(), progress.clone(), 0, total);
-            let res = self.request(Method::PUT, &dest).body(body).send().await;
-            check_sent(res, control)?;
-            progress(total, total);
-            return Ok(());
+            loop {
+                control.wait_while_held().await?;
+                let body = throttled_body(data.clone(), control.clone(), progress.clone(), 0, total);
+                let res = self.request(Method::PUT, &dest).body(body).send().await;
+                match check_sent(res, control) {
+                    // Paused mid-file: send it again afterwards.
+                    Err(_) if control.is_held() => continue,
+                    other => other?,
+                }
+                progress(total, total);
+                return Ok(());
+            }
         }
 
-        // Chunked upload v2.
+        // Chunked upload v2, in a folder named after this exact file (path,
+        // size and modification time), so a later attempt finds the chunks
+        // that already arrived.
         let user = self.user_id().await?.to_string();
+        let modified = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map_or(0, |d| d.as_secs());
         let upload_dir = format!(
             "{}/remote.php/dav/uploads/{}/hazuki-{}",
             self.base,
             encode_segment(&user),
-            uuid_like()
+            upload_id(remote, total, modified, self.chunk_size)
         );
         let res = self
             .request(Method::from_bytes(b"MKCOL")?, &upload_dir)
             .header("Destination", &dest)
             .send()
             .await?;
-        if !res.status().is_success() {
+        // 405: the folder is already there (an earlier attempt).
+        if !(res.status().is_success() || res.status() == StatusCode::METHOD_NOT_ALLOWED) {
             bail!("could not start chunked upload: {}", res.status());
         }
+        let existing = self.uploaded_chunks(&upload_dir).await.unwrap_or_else(|e| {
+            log::warn!("could not list uploaded chunks, sending all: {e:#}");
+            Default::default()
+        });
 
         let result = async {
+            let chunk = self.chunk_size as u64;
+            let count = total.div_ceil(chunk);
             let mut sent: u64 = 0;
-            let mut index = 1;
+            let mut skipped = 0;
             let mut buf = vec![0u8; self.chunk_size];
-            loop {
-                let mut filled = 0;
-                while filled < buf.len() {
-                    let n = file.read(&mut buf[filled..]).await?;
-                    if n == 0 {
-                        break;
-                    }
-                    filled += n;
+            for index in 1..=count {
+                let offset = (index - 1) * chunk;
+                let len = chunk.min(total - offset);
+                if existing.get(&index) == Some(&len) {
+                    sent += len;
+                    skipped += 1;
+                    progress(sent, total);
+                    continue;
                 }
-                if filled == 0 {
+                file.seek(std::io::SeekFrom::Start(offset)).await?;
+                file.read_exact(&mut buf[..len as usize]).await?;
+                loop {
+                    control.wait_while_held().await?;
+                    let body = throttled_body(buf[..len as usize].to_vec(), control.clone(), progress.clone(), sent, total);
+                    let res = self
+                        .request(Method::PUT, &format!("{upload_dir}/{index:05}"))
+                        .header("Destination", &dest)
+                        .header("OC-Total-Length", total.to_string())
+                        .body(body)
+                        .send()
+                        .await;
+                    match check_sent(res, control) {
+                        // Paused during this chunk: send it again afterwards.
+                        Err(_) if control.is_held() => continue,
+                        other => other.with_context(|| format!("chunk {index}"))?,
+                    }
                     break;
                 }
-                let body = throttled_body(buf[..filled].to_vec(), control.clone(), progress.clone(), sent, total);
-                let res = self
-                    .request(Method::PUT, &format!("{upload_dir}/{index:05}"))
-                    .header("Destination", &dest)
-                    .header("OC-Total-Length", total.to_string())
-                    .body(body)
-                    .send()
-                    .await;
-                check_sent(res, control).with_context(|| format!("chunk {index}"))?;
-                sent += filled as u64;
+                sent += len;
                 progress(sent, total);
-                index += 1;
+            }
+            if skipped > 0 {
+                log::info!("resumed upload of {remote}: {skipped} of {count} chunks were already on the server");
             }
             let res = self
                 .request(Method::from_bytes(b"MOVE")?, &format!("{upload_dir}/.file"))
@@ -253,12 +317,59 @@ impl Nextcloud {
         }
         .await;
 
-        if result.is_err() {
-            // Best effort: drop the partial upload folder.
+        // Stopped by the user: drop the partial upload. Other errors keep it,
+        // so the next attempt continues where this one ended.
+        if result.as_ref().is_err_and(super::control::is_cancelled) {
             let _ = self.request(Method::DELETE, &upload_dir).send().await;
         }
         result
     }
+
+    /// Chunks already in an upload folder: chunk number → size.
+    async fn uploaded_chunks(&self, upload_dir: &str) -> Result<std::collections::HashMap<u64, u64>> {
+        let res = self
+            .request(Method::from_bytes(b"PROPFIND")?, upload_dir)
+            .header("Depth", "1")
+            .header("Content-Type", "application/xml")
+            .body(r#"<?xml version="1.0"?><d:propfind xmlns:d="DAV:"><d:prop><d:getcontentlength/></d:prop></d:propfind>"#)
+            .send()
+            .await?;
+        if !res.status().is_success() {
+            bail!("listing the upload folder failed: {}", res.status());
+        }
+        Ok(parse_chunks(&res.text().await?))
+    }
+}
+
+/// Chunk numbers and sizes from a WebDAV `PROPFIND` answer (`.../00003` →
+/// 3). Namespace prefixes vary between servers, so only local names are used.
+fn parse_chunks(xml: &str) -> std::collections::HashMap<u64, u64> {
+    let mut out = std::collections::HashMap::new();
+    // Each <response> holds one <href> and, for files, a <getcontentlength>.
+    for part in xml.split("response>").skip(1) {
+        let text = |tag: &str| -> Option<&str> {
+            let start = part.find(&format!("{tag}>"))? + tag.len() + 1;
+            let end = start + part[start..].find('<')?;
+            Some(part[start..end].trim())
+        };
+        let Some(name) = text("href").and_then(|h| h.trim_end_matches('/').rsplit('/').next()) else { continue };
+        let (Ok(index), Some(Ok(size))) = (name.parse::<u64>(), text("getcontentlength").map(str::parse::<u64>)) else {
+            continue;
+        };
+        out.insert(index, size);
+    }
+    out
+}
+
+/// Stable name for one file's upload folder (FNV-1a, so it stays the same
+/// across Hazuki versions).
+fn upload_id(remote: &str, size: u64, modified: u64, chunk: usize) -> String {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in format!("{remote}\0{size}\0{modified}\0{chunk}").bytes() {
+        hash ^= b as u64;
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("{hash:016x}")
 }
 
 /// Request body that releases data in slices through the upload control
@@ -271,7 +382,8 @@ fn throttled_body(data: Vec<u8>, control: UploadControl, progress: Progress, bas
                 return None;
             }
             let end = (offset + SLICE).min(data.len());
-            if let Err(e) = control.acquire(end - offset).await {
+            // A pause ends the request; the caller sends this part again later.
+            if let Err(e) = control.acquire_or_hold(end - offset).await {
                 return Some((Err(std::io::Error::other(e.to_string())), (data, usize::MAX)));
             }
             let piece = data[offset..end].to_vec();
@@ -292,13 +404,6 @@ fn check_sent(res: reqwest::Result<reqwest::Response>, control: &UploadControl) 
         bail!("upload failed: {}", res.status());
     }
     Ok(())
-}
-
-/// Unique-enough id for an upload folder.
-fn uuid_like() -> String {
-    use std::time::{SystemTime, UNIX_EPOCH};
-    let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
-    format!("{nanos:x}-{:x}", std::process::id())
 }
 
 #[cfg(test)]
@@ -404,6 +509,142 @@ mod tests {
             assert!(seen.contains(&(done, 2500)), "missing progress {done}: {seen:?}");
         }
         std::fs::remove_file(file).unwrap();
+    }
+
+    #[test]
+    fn reads_uploaded_chunks() {
+        let xml = r#"<?xml version="1.0"?>
+<d:multistatus xmlns:d="DAV:" xmlns:s="http://sabredav.org/ns">
+ <d:response><d:href>/remote.php/dav/uploads/me/hazuki-abc/</d:href>
+  <d:propstat><d:prop/><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>
+ <d:response><d:href>/remote.php/dav/uploads/me/hazuki-abc/00001</d:href>
+  <d:propstat><d:prop><d:getcontentlength>1000</d:getcontentlength></d:prop></d:propstat></d:response>
+ <d:response><d:href>/remote.php/dav/uploads/me/hazuki-abc/00002</d:href>
+  <d:propstat><d:prop><d:getcontentlength>400</d:getcontentlength></d:prop></d:propstat></d:response>
+</d:multistatus>"#;
+        let chunks = parse_chunks(xml);
+        assert_eq!(chunks.len(), 2);
+        assert_eq!((chunks[&1], chunks[&2]), (1000, 400));
+        // Same file, same folder; any change, another one.
+        assert_eq!(upload_id("g/video.mp4", 5, 9, 1), upload_id("g/video.mp4", 5, 9, 1));
+        assert_ne!(upload_id("g/video.mp4", 5, 9, 1), upload_id("g/video.mp4", 6, 9, 1));
+    }
+
+    #[tokio::test]
+    async fn resumed_upload_sends_only_missing_chunks() {
+        let server = server_with_user().await;
+        // The folder is already there from an earlier attempt.
+        Mock::given(method("MKCOL"))
+            .and(path_regex(r"^/remote\.php/dav/uploads/me/hazuki-[0-9a-f]{16}$"))
+            .respond_with(ResponseTemplate::new(405))
+            .mount(&server)
+            .await;
+        // Chunk 1 arrived completely, chunk 2 only partly.
+        Mock::given(method("PROPFIND"))
+            .and(path_regex(r"^/remote\.php/dav/uploads/me/hazuki-[0-9a-f]{16}$"))
+            .respond_with(ResponseTemplate::new(207).set_body_string(
+                r#"<d:multistatus xmlns:d="DAV:"><d:response><d:href>/x/00001</d:href><d:propstat><d:prop><d:getcontentlength>1000</d:getcontentlength></d:prop></d:propstat></d:response><d:response><d:href>/x/00002</d:href><d:propstat><d:prop><d:getcontentlength>10</d:getcontentlength></d:prop></d:propstat></d:response></d:multistatus>"#,
+            ))
+            .mount(&server)
+            .await;
+        Mock::given(method("PUT"))
+            .and(path_regex(r"/00001$"))
+            .respond_with(ResponseTemplate::new(201))
+            .expect(0)
+            .mount(&server)
+            .await;
+        Mock::given(method("PUT"))
+            .and(path_regex(r"/0000[23]$"))
+            .respond_with(ResponseTemplate::new(201))
+            .expect(2)
+            .mount(&server)
+            .await;
+        Mock::given(method("MOVE"))
+            .respond_with(ResponseTemplate::new(201))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let nc = Nextcloud::new(&settings(&server.uri()), "app-pass").unwrap().with_chunk_size(1000);
+        let file = temp_file("resume", 2500);
+        let (progress, seen) = recorder();
+        nc.upload(&file, "g1/video.mp4", progress, &crate::cloud::control::test_control())
+            .await
+            .unwrap();
+        assert_eq!(seen.lock().unwrap().last(), Some(&(2500, 2500)));
+        std::fs::remove_file(file).unwrap();
+    }
+
+    #[tokio::test]
+    async fn nothing_is_sent_while_paused() {
+        let server = server_with_user().await;
+        Mock::given(method("PUT"))
+            .respond_with(ResponseTemplate::new(201))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let nc = Nextcloud::new(&settings(&server.uri()), "app-pass").unwrap();
+        let file = temp_file("paused", 1000);
+        let control = crate::cloud::control::test_control();
+        control.bandwidth.set_paused(true);
+        let bw = control.bandwidth.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(700)).await;
+            bw.set_paused(false);
+        });
+        let started = std::time::Instant::now();
+        nc.upload(&file, "g1/clips/p.mp4", recorder().0, &control).await.unwrap();
+        assert!(started.elapsed() >= Duration::from_millis(600));
+        std::fs::remove_file(file).unwrap();
+    }
+
+    #[tokio::test]
+    async fn pause_mid_file_resends_it_afterwards() {
+        let server = server_with_user().await;
+        Mock::given(method("PUT")).respond_with(ResponseTemplate::new(201)).mount(&server).await;
+        let nc = Nextcloud::new(&settings(&server.uri()), "app-pass").unwrap();
+        let size = SLICE * 3;
+        let file = temp_file("midpause", size);
+        let control = crate::cloud::control::test_control();
+        // Pause once the first slice is out; resume a little later.
+        let bw = control.bandwidth.clone();
+        let paused_once = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let progress: Progress = std::sync::Arc::new(move |sent, _| {
+            if sent > 0 && !paused_once.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                bw.set_paused(true);
+                let bw = bw.clone();
+                tokio::spawn(async move {
+                    tokio::time::sleep(Duration::from_millis(700)).await;
+                    bw.set_paused(false);
+                });
+            }
+        });
+        let started = std::time::Instant::now();
+        nc.upload(&file, "g1/clips/m.mp4", progress, &control).await.unwrap();
+        assert!(started.elapsed() >= Duration::from_millis(600), "did not wait for the pause");
+        let puts = server.received_requests().await.unwrap().into_iter().filter(|r| r.method.as_str() == "PUT").count();
+        assert!(puts >= 1);
+        std::fs::remove_file(file).unwrap();
+    }
+
+    #[tokio::test]
+    async fn download_continues_partial_file() {
+        let server = server_with_user().await;
+        Mock::given(method("GET"))
+            .and(path("/remote.php/dav/files/me/Hazuki/g1/video.mp4"))
+            .and(header("Range", "bytes=1000-"))
+            .respond_with(ResponseTemplate::new(206).set_body_bytes(vec![9u8; 2000]))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let nc = Nextcloud::new(&settings(&server.uri()), "app-pass").unwrap();
+        let out = temp_file("partial", 1000);
+        let (progress, seen) = recorder();
+        nc.download("g1/video.mp4", &out, progress, &crate::cloud::control::test_control()).await.unwrap();
+        let data = std::fs::read(&out).unwrap();
+        assert_eq!(data.len(), 3000);
+        assert!(data[..1000].iter().all(|b| *b == 7) && data[1000..].iter().all(|b| *b == 9));
+        assert_eq!(seen.lock().unwrap().last(), Some(&(3000, 3000)));
+        let _ = std::fs::remove_file(out);
     }
 
     #[tokio::test]

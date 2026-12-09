@@ -136,6 +136,63 @@ impl UploadControl {
     }
 }
 
+impl UploadControl {
+    /// Like [`acquire`](Self::acquire), but fails with [`Held`] instead of
+    /// waiting while paused, so the caller can close its connection rather
+    /// than keep a request open for a whole game.
+    pub async fn acquire_or_hold(&self, n: usize) -> Result<()> {
+        loop {
+            if self.is_cancelled() {
+                bail!(Cancelled);
+            }
+            if self.bandwidth.hold() != Hold::None {
+                bail!(Held);
+            }
+            let wait = self.bandwidth.take(n);
+            if wait.is_zero() {
+                return Ok(());
+            }
+            tokio::time::sleep(wait.min(PAUSE_POLL)).await;
+        }
+    }
+
+    /// Wait, with nothing in flight, until uploads may run again.
+    pub async fn wait_while_held(&self) -> Result<()> {
+        let mut held = Hold::None;
+        loop {
+            if self.is_cancelled() {
+                bail!(Cancelled);
+            }
+            let hold = self.bandwidth.hold();
+            if hold != held {
+                (self.on_hold)(hold);
+                held = hold;
+            }
+            if hold == Hold::None {
+                return Ok(());
+            }
+            tokio::time::sleep(PAUSE_POLL).await;
+        }
+    }
+
+    /// Paused right now (by the user or a game).
+    pub fn is_held(&self) -> bool {
+        self.bandwidth.hold() != Hold::None
+    }
+}
+
+/// Error marker: the transfer stopped for a pause and continues afterwards.
+#[derive(Debug)]
+pub struct Held;
+
+impl std::fmt::Display for Held {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("transfer paused")
+    }
+}
+
+impl std::error::Error for Held {}
+
 /// Error marker for a user-cancelled upload.
 #[derive(Debug)]
 pub struct Cancelled;
@@ -184,6 +241,25 @@ mod tests {
         control.cancel.store(true, Ordering::Relaxed);
         let err = control.acquire(SLICE).await.unwrap_err();
         assert!(is_cancelled(&err));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn hold_fails_fast_then_waits_without_sending() {
+        let control = test_control();
+        let holds = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = holds.clone();
+        let control = UploadControl { on_hold: Arc::new(move |h| seen.lock().unwrap().push(h)), ..control };
+        control.bandwidth.set_paused(true);
+        let err = control.acquire_or_hold(SLICE).await.unwrap_err();
+        assert!(err.is::<Held>());
+        let bw = control.bandwidth.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(3)).await;
+            bw.set_paused(false);
+        });
+        control.wait_while_held().await.unwrap();
+        control.acquire_or_hold(SLICE).await.unwrap();
+        assert_eq!(*holds.lock().unwrap(), [Hold::User, Hold::None]);
     }
 
     #[tokio::test(start_paused = true)]

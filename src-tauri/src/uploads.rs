@@ -607,10 +607,13 @@ async fn run_job(uploads: &Arc<Uploads>, job: &Job, cancel: &Arc<AtomicBool>) ->
                 std::fs::create_dir_all(dir)?;
             }
             // Download next to it, then move into place, so a broken download
-            // never looks like a complete file.
+            // never looks like a complete file. The partial file is kept for
+            // the next attempt (Nextcloud continues it), unless stopped.
             let partial = local.with_extension("download");
             if let Err(e) = target.download(&remote, &partial, progress, &control).await {
-                let _ = std::fs::remove_file(&partial);
+                if control::is_cancelled(&e) {
+                    let _ = std::fs::remove_file(&partial);
+                }
                 return Err(e);
             }
             std::fs::rename(&partial, &local)?;
