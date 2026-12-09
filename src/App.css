@@ -3631,3 +3631,48 @@ li:has(.clip-name-input) .clip-main {
   opacity: 1;
   pointer-events: auto;
 }
+
+/* Game page header: one line. The queue/date text shortens instead of wrapping. */
+.app-header.game-header {
+  flex-wrap: nowrap;
+}
+
+.game-header > .btn {
+  flex: none;
+}
+
+.game-header .game-title {
+  flex-wrap: nowrap;
+  min-width: 0;
+}
+
+.game-header .game-title > * {
+  flex: none;
+}
+
+.game-header .game-title h1 {
+  white-space: nowrap;
+}
+
+.game-header .game-title > .muted {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.game-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+}
+
+.game-actions .error {
+  max-width: 260px;
+}
+
+.fav-btn.on {
+  color: var(--multikill);
+}

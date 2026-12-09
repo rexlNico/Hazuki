@@ -1,6 +1,6 @@
 [package]
 name = "hazuki"
-version = "0.1.25"
+version = "0.1.26"
 description = "Automatic League of Legends game recorder"
 license = "GPL-3.0-or-later"
 repository = "https://github.com/rexlNico/Hazuki"

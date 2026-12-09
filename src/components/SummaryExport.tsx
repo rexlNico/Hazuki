@@ -8,8 +8,8 @@ export default function SummaryExport({ detail }: { detail: GameDetail }) {
   const [open, setOpen] = useState(false);
   return (
     <>
-      <button className="btn ghost" title="Make a summary image to post (Discord, …)" onClick={() => setOpen(true)}>
-        <ImageIcon size={15} /> Summary image
+      <button className="icon-btn" title="Summary image to post (Discord, …)" aria-label="Summary image" onClick={() => setOpen(true)}>
+        <ImageIcon size={16} />
       </button>
       {open && <SummaryDialog detail={detail} onClose={() => setOpen(false)} />}
     </>

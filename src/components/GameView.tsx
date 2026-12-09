@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ChevronLeft, ChevronRight, Copy, ExternalLink, FolderOpen, Keyboard, LoaderCircle, Pencil, Plus, RotateCcw, Scissors, Send, Skull, Star, Trash2, X } from "lucide-react";
+import { ChevronLeft, ChevronRight, Copy, ExternalLink, FolderOpen, Keyboard, LoaderCircle, Pencil, Plus, RotateCcw, Scissors, Send, Skull, Star, Trash2, VideoOff, X } from "lucide-react";
 import { ChampionIcon, ClipKindIcon, ItemIcon, MomentIcon } from "./Icons";
 import Timeline from "./Timeline";
 import VideoPlayer, { isTyping } from "./VideoPlayer";
@@ -115,7 +115,7 @@ export default function GameView({ id, onBack }: { id: string; onBack: () => voi
 
   return (
     <main className="app">
-      <header className="app-header">
+      <header className="app-header game-header">
         <button className="btn ghost" onClick={onBack}>
           ← Library
         </button>
@@ -144,7 +144,7 @@ function GameTitle({ detail: { record: r, rankLine } }: { detail: GameDetail }) 
           {rankLine}
         </span>
       )}
-      <span className="muted">
+      <span className="muted" title={`${queueName(r.queueId)} · ${new Date(r.startedAt).toLocaleString()}`}>
         {queueName(r.queueId)} · {new Date(r.startedAt).toLocaleString()}
       </span>
       {r.downloadedAt && !r.videoRemoved && Date.now() - Date.parse(r.downloadedAt) < KEEP_DOWNLOADED_DAYS * 86_400_000 && (
@@ -203,12 +203,12 @@ function GameActions(props: { detail: GameDetail; reload: () => void; onDeleted:
     });
 
   return (
-    <div className="pills">
+    <div className="game-actions">
       {error && <span className="error small">{error}</span>}
-      <SummaryExport detail={props.detail} />
       <button
-        className={`btn ghost ${record.favorite ? "fav" : ""}`}
-        title="Favourites are never deleted by storage cleanup"
+        className={`icon-btn fav-btn ${record.favorite ? "on" : ""}`}
+        title={record.favorite ? "Favourite (never deleted by storage cleanup) — click to remove" : "Favourite (never deleted by storage cleanup)"}
+        aria-pressed={record.favorite}
         onClick={() =>
           run(async () => {
             await setFavorite(record.id, !record.favorite);
@@ -216,11 +216,11 @@ function GameActions(props: { detail: GameDetail; reload: () => void; onDeleted:
           })
         }
       >
-        {record.favorite ? "★ Favourite" : "☆ Favourite"}
+        <Star size={16} fill={record.favorite ? "currentColor" : "none"} />
       </button>
+      <SummaryExport detail={props.detail} />
       {cloudEnabled && video && (props.detail.videoPath || record.uploaded.some((u) => u.path === video)) && (
         <CloudButton
-          label="Upload recording"
           status={uploadOf(uploads, record.id, video)}
           uploaded={record.uploaded.some((u) => u.path === video)}
           onUpload={() => uploadRecording(record.id)}
@@ -233,16 +233,16 @@ function GameActions(props: { detail: GameDetail; reload: () => void; onDeleted:
           download={uploadOf(downloads, record.id, video)}
         />
       )}
-      <button className="btn ghost" onClick={() => revealClip(record.id)}>
-        Open folder
+      <button className="icon-btn" title="Open folder" aria-label="Open folder" onClick={() => revealClip(record.id)}>
+        <FolderOpen size={16} />
       </button>
       {props.detail.videoPath && (
-        <button className="btn ghost" onClick={removeRecording}>
-          Delete recording
+        <button className="icon-btn danger" title="Delete recording (keeps clips and stats)" aria-label="Delete recording" onClick={removeRecording}>
+          <VideoOff size={16} />
         </button>
       )}
-      <button className="btn ghost danger" onClick={removeGame}>
-        Delete game
+      <button className="icon-btn danger" title="Delete game (recording, clips and stats)" aria-label="Delete game" onClick={removeGame}>
+        <Trash2 size={16} />
       </button>
     </div>
   );
