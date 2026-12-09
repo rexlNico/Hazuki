@@ -22,6 +22,7 @@ use crate::recorder::SharedRecorder;
 use crate::items::ItemTracker;
 use crate::session::GameRecord;
 use crate::settings::{self, SettingsStore};
+use crate::sounds::{self, Sound};
 use crate::storage;
 use crate::uploads::Uploads;
 
@@ -182,6 +183,11 @@ impl Watcher {
 
     fn bookmark(&mut self, at: Instant) {
         let settings = self.settings.get();
+        let sound = |s: Sound| {
+            if settings.hotkey.sound {
+                sounds::play(s);
+            }
+        };
         let started = match &self.state {
             State::InGame(game) if game.record.video_file.is_some() => game.recording_started,
             _ => None,
@@ -191,6 +197,7 @@ impl Watcher {
                 let t = at.saturating_duration_since(started).as_secs_f64();
                 game.record.bookmarks.push(t);
                 log::info!("clip hotkey at {t:.1}s");
+                sound(Sound::Clip);
                 desktop::notify(
                     &self.app,
                     &settings,
@@ -198,18 +205,25 @@ impl Watcher {
                     &format!("The last {}s will be cut when the game ends.", settings.hotkey.seconds),
                 );
             }
-            (State::InGame(game), None) if !game.start_attempted => desktop::notify(
-                &self.app,
-                &settings,
-                "Not recording yet",
-                "Recording starts when the game clock starts (after the loading screen).",
-            ),
-            _ => desktop::notify(
-                &self.app,
-                &settings,
-                "Not recording",
-                "The clip hotkey works while a game is being recorded.",
-            ),
+            (State::InGame(game), None) if !game.start_attempted => {
+                sound(Sound::NotRecording);
+                desktop::notify(
+                    &self.app,
+                    &settings,
+                    "Not recording yet",
+                    "Recording starts when the game clock starts (after the loading screen).",
+                )
+            }
+            _ => {
+                log::info!("clip hotkey pressed while not recording");
+                sound(Sound::NotRecording);
+                desktop::notify(
+                    &self.app,
+                    &settings,
+                    "Not recording",
+                    "The clip hotkey works while a game is being recorded.",
+                )
+            }
         }
     }
 
@@ -221,14 +235,23 @@ impl Watcher {
                 let t = at.saturating_duration_since(started).as_secs_f64();
                 game.record.markers.push(crate::session::Marker { time: t, text: String::new() });
                 log::info!("marker hotkey at {t:.1}s");
+                if settings.hotkey.sound {
+                    sounds::play(Sound::Marker);
+                }
                 desktop::notify(&self.app, &settings, "Marker added", "Add a note to it after the game.");
             }
-            _ => desktop::notify(
-                &self.app,
-                &settings,
-                "Not recording",
-                "The marker hotkey works while a game is being recorded.",
-            ),
+            _ => {
+                log::info!("marker hotkey pressed while not recording");
+                if settings.hotkey.sound {
+                    sounds::play(Sound::NotRecording);
+                }
+                desktop::notify(
+                    &self.app,
+                    &settings,
+                    "Not recording",
+                    "The marker hotkey works while a game is being recorded.",
+                )
+            }
         }
     }
 

@@ -3,12 +3,12 @@
 use std::str::FromStr;
 use std::time::Instant;
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use tauri::image::Image;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Manager, Wry};
-use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
+use tauri_plugin_global_shortcut::Shortcut;
 use tauri_plugin_notification::NotificationExt;
 use tokio::sync::mpsc::UnboundedSender;
 
@@ -145,40 +145,9 @@ pub fn parse_shortcut(s: &str) -> Result<Shortcut> {
     Shortcut::from_str(s.trim()).map_err(|e| anyhow::anyhow!("invalid hotkey '{s}': {e}"))
 }
 
-/// (Re)register the clip hotkey according to settings.
+/// Use the clip and marker hotkeys from the settings.
 pub fn apply_hotkey(app: &AppHandle, settings: &Settings) -> Result<()> {
-    let gs = app.global_shortcut();
-    gs.unregister_all()?;
-    if settings.hotkey.enabled {
-        let shortcut = parse_shortcut(&settings.hotkey.shortcut)?;
-        gs.on_shortcut(shortcut, |app, _, event| {
-            if event.state() != ShortcutState::Pressed {
-                return;
-            }
-            if let Some(channel) = app.try_state::<WatcherChannel>() {
-                let _ = channel.0.send(WatcherCommand::Bookmark(Instant::now()));
-            }
-        })
-        .with_context(|| {
-            format!("could not register hotkey {} (another app may be using it)", settings.hotkey.shortcut)
-        })?;
-        log::info!("clip hotkey: {}", settings.hotkey.shortcut);
-    }
-    let marker = settings.hotkey.marker_shortcut.trim();
-    if !marker.is_empty() {
-        let shortcut = parse_shortcut(marker)?;
-        gs.on_shortcut(shortcut, |app, _, event| {
-            if event.state() != ShortcutState::Pressed {
-                return;
-            }
-            if let Some(channel) = app.try_state::<WatcherChannel>() {
-                let _ = channel.0.send(WatcherCommand::Marker(Instant::now()));
-            }
-        })
-        .with_context(|| format!("could not register hotkey {marker} (another app may be using it)"))?;
-        log::info!("marker hotkey: {marker}");
-    }
-    Ok(())
+    app.state::<crate::hotkeys::Hotkeys>().apply(settings)
 }
 
 /// Enable or disable launching with Windows.

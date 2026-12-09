@@ -365,7 +365,7 @@ export interface Settings {
     other: boolean;
   };
   storage: { maxRecordingsGb: number; shrinkAfterDays?: number; cleanup?: CleanupRules };
-  hotkey: { enabled: boolean; shortcut: string; seconds: number; markerShortcut?: string };
+  hotkey: { enabled: boolean; shortcut: string; seconds: number; markerShortcut?: string; sound?: boolean };
   notifications: boolean;
   /** Problems (recording failed, low disk, missing video), shown even with notifications off. */
   warnings?: boolean;

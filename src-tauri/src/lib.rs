@@ -7,6 +7,7 @@ mod diagnostics;
 mod ffmpeg;
 mod finalize;
 mod highlights;
+mod hotkeys;
 mod items;
 mod lcu;
 mod live;
@@ -19,6 +20,7 @@ mod recorder;
 mod session;
 mod settings;
 mod shrink;
+mod sounds;
 mod stats;
 mod storage;
 mod thumbs;
@@ -1049,7 +1051,6 @@ pub fn run() {
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
-        .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .plugin(tauri_plugin_autostart::init(
             tauri_plugin_autostart::MacosLauncher::LaunchAgent,
             Some(vec![desktop::MINIMIZED_ARG]),
@@ -1137,6 +1138,9 @@ pub fn run() {
             }
             let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
             app.manage(desktop::WatcherChannel(tx));
+            let hotkeys = hotkeys::Hotkeys::default();
+            hotkeys.spawn(app.handle().clone());
+            app.manage(hotkeys);
             let watcher = Watcher::new(app.handle().clone(), recorder, ffmpeg, store, rx)?;
             tauri::async_runtime::spawn(watcher.run());
 

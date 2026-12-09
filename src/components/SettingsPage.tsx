@@ -351,7 +351,7 @@ export default function SettingsPage({ recording }: { recording: boolean }) {
                       checked={draft.hotkey.enabled}
                       onChange={(e) => update((s) => ({ ...s, hotkey: { ...s.hotkey, enabled: e.target.checked } }))}
                     />
-                    Use a global hotkey
+                    Use a hotkey (works while League is in focus)
                   </label>
                 </div>
 
@@ -401,6 +401,24 @@ export default function SettingsPage({ recording }: { recording: boolean }) {
                 </div>
                 <span />
                 <p className="muted small">Drops a marker at that moment, without making a clip. Add a note to it after the game.</p>
+
+                <label htmlFor="hk-sound">Sound</label>
+                <div className="checks">
+                  <label>
+                    <input
+                      id="hk-sound"
+                      type="checkbox"
+                      checked={draft.hotkey.sound ?? true}
+                      onChange={(e) => update((s) => ({ ...s, hotkey: { ...s.hotkey, sound: e.target.checked } }))}
+                    />
+                    Play a short sound when a hotkey saves a clip or marker
+                  </label>
+                </div>
+                <span />
+                <p className="muted small">
+                  A rising chime for a clip, one note for a marker, and a low tone when nothing is being recorded. Useful
+                  in fullscreen, where notifications don't show. The sound isn't in your recordings.
+                </p>
               </div>
             </section>
             </>

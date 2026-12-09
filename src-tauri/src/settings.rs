@@ -222,11 +222,13 @@ pub struct HotkeySettings {
     pub seconds: u32,
     /// Drops a marker (a note to fill in later) at the current moment; empty = off.
     pub marker_shortcut: String,
+    /// Play a short sound when a hotkey saves a clip or marker.
+    pub sound: bool,
 }
 
 impl Default for HotkeySettings {
     fn default() -> Self {
-        Self { enabled: true, shortcut: "Alt+F8".into(), seconds: 30, marker_shortcut: "Alt+F9".into() }
+        Self { enabled: true, shortcut: "Alt+F8".into(), seconds: 30, marker_shortcut: "Alt+F9".into(), sound: true }
     }
 }
 
