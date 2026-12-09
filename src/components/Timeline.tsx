@@ -10,9 +10,9 @@ interface Span {
 }
 
 /** Marker diameter plus a small gap. */
-const MARKER_PX = 22;
+const MARKER_PX = 10;
 const MAX_LANES = 3;
-const LANE_PX = 24;
+const LANE_PX = 10;
 /** Zoom steps; the largest shows about a minute across the view. */
 const ZOOM_STEP = 1.5;
 const TICK_STEPS = [5, 10, 15, 30, 60, 120, 300, 600, 900];
@@ -139,7 +139,9 @@ export default function Timeline(props: {
   );
   const lanes = useMemo(() => assignLanes(xs), [xs]);
   const laneCount = Math.max(1, ...lanes.map((l) => l + 1));
-  const trackHeight = Math.max(32, laneCount * LANE_PX + 8);
+  const trackHeight = Math.max(38, laneCount * LANE_PX + 18);
+  // Rows of dots, centred in the track.
+  const laneTop = (trackHeight - laneCount * LANE_PX) / 2;
 
   const tickStep = TICK_STEPS.find((s) => (s / duration) * width >= MIN_TICK_PX) ?? 1800;
   const ticks: number[] = [];
@@ -195,7 +197,7 @@ export default function Timeline(props: {
       >
         <div
           className="timeline"
-          style={{ width: width || "100%", height: trackHeight + 18 }}
+          style={{ width: width || "100%", height: trackHeight }}
           onClick={onClick}
           role="slider"
           aria-label="Recording timeline"
@@ -238,7 +240,7 @@ export default function Timeline(props: {
               <button
                 key={i}
                 className={`marker ${m.kind}`}
-                style={{ left: xs[i], top: 4 + lanes[i] * LANE_PX + LANE_PX / 2 }}
+                style={{ left: xs[i], top: laneTop + lanes[i] * LANE_PX + LANE_PX / 2 }}
                 title={`${formatTime(m.gameTime)} · ${m.label}`}
                 onClick={(e) => {
                   e.stopPropagation();

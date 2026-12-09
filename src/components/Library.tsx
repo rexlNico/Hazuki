@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { DATES, type DateFilter, type ResultFilter } from "../viewOptions";
 import { ChampionIcon } from "./Icons";
-import { ChevronDown, ChevronRight, CloudCheck, CloudOff, Search, Star, StickyNote, X } from "lucide-react";
+import { CloudCheck, CloudOff, StickyNote } from "lucide-react";
 import { useCloudEnabled } from "../uploads";
 import {
   POSITIONS,
@@ -75,17 +75,14 @@ function startOfDay(daysAgo: number) {
   return d.getTime();
 }
 
-/** A break longer than this between two games starts a new session. */
-const SESSION_GAP_MS = 90 * 60_000;
-const SESSIONS_KEY = "hazuki.library.sessions";
 /** Losses in a row that count as a tilt warning. */
 const TILT_STREAK = 3;
 
-interface Session {
-  /** Newest first, like the list. */
-  games: GameSummary[];
+/** The games of one day, newest first. */
+interface Day {
+  key: string;
   start: number;
-  end: number;
+  games: GameSummary[];
 }
 
 interface Tally {
@@ -124,41 +121,20 @@ function tally(games: GameSummary[]): Tally {
   };
 }
 
-const endOf = (g: GameSummary) => Date.parse(g.endedAt ?? g.startedAt);
 const minutes = (g: GameSummary) => (g.endedAt ? (Date.parse(g.endedAt) - Date.parse(g.startedAt)) / 60_000 : 0);
+const dayKey = (t: number) => new Date(t).toDateString();
 
-/** Games (newest first) → play sessions (newest first). */
-function groupSessions(games: GameSummary[]): Session[] {
-  const out: GameSummary[][] = [];
+/** Games (newest first) → days (newest first). */
+function groupDays(games: GameSummary[]): Day[] {
+  const out: Day[] = [];
   for (const g of games) {
-    const current = out[out.length - 1];
-    const later = current?.[current.length - 1];
-    if (later && Date.parse(later.startedAt) - endOf(g) <= SESSION_GAP_MS) current.push(g);
-    else out.push([g]);
+    const t = Date.parse(g.startedAt);
+    const key = dayKey(t);
+    const last = out[out.length - 1];
+    if (last?.key === key) last.games.push(g);
+    else out.push({ key, start: t, games: [g] });
   }
-  return out.map((list) => ({
-    games: list,
-    start: Date.parse(list[list.length - 1].startedAt),
-    end: endOf(list[0]),
-  }));
-}
-
-function loadSessionsOn() {
-  try {
-    return localStorage.getItem(SESSIONS_KEY) !== "0";
-  } catch {
-    return true;
-  }
-}
-
-/** "+18 LP" / "−15 LP", coloured. */
-function LpChange({ lp, title }: { lp: number; title?: string }) {
-  return (
-    <span className={`lp-tag ${lp > 0 ? "win-text" : lp < 0 ? "loss-text" : "muted"}`} title={title}>
-      {lp > 0 ? "+" : lp < 0 ? "−" : "±"}
-      {Math.abs(lp)} LP
-    </span>
-  );
+  return out;
 }
 
 /** Win rate, KDA, CS per minute and LP of the games shown. */
@@ -172,94 +148,41 @@ function LibrarySummary({ games }: { games: GameSummary[] }) {
   const csMin = withCs.length ? withCs.reduce((sum, g) => sum + g.cs! / minutes(g), 0) / withCs.length : null;
   const rank = games.find((g) => g.rank)?.rank;
   return (
-    <div className="lib-kpis">
-      <div className="lib-kpi">
+    <div className="kpis num">
+      <div className="kpi">
         <span>
           Win rate · {games.length} game{games.length === 1 ? "" : "s"}
         </span>
-        <strong className="accent">{decided ? `${Math.round((t.wins / decided) * 100)}%` : "—"}</strong>
+        <strong>{decided ? `${Math.round((t.wins / decided) * 100)}%` : "—"}</strong>
       </div>
-      <div className="lib-kpi">
+      <div className="kpi">
         <span>KDA</span>
         <strong>{withKda ? (k / Math.max(1, d)).toFixed(2) : "—"}</strong>
       </div>
-      <div className="lib-kpi">
+      <div className="kpi">
         <span>CS / min</span>
         <strong>{csMin != null ? csMin.toFixed(1) : "—"}</strong>
       </div>
-      <div className="lib-kpi">
-        <span>{rank ?? "Ranked LP"}</span>
-        <strong>{t.lp != null ? <LpChange lp={t.lp} /> : "—"}</strong>
+      <div className="kpi">
+        <span>{rank ?? "Unranked"}</span>
+        <strong className={t.lp == null ? "" : t.lp >= 0 ? "w" : "l"}>{t.lp != null ? lpText(t.lp) : "—"}</strong>
       </div>
     </div>
   );
 }
 
-/** Sessions opened or closed by hand, until the app closes (key: the session's first game). */
-const sessionOpen = new Map<string, boolean>();
-const sessionKey = (s: Session) => s.games[s.games.length - 1].id;
-const isToday = (t: number) => new Date(t).toDateString() === new Date().toDateString();
+/** Days opened or closed by hand, until the app closes. */
+const dayOpen = new Map<string, boolean>();
+const isToday = (t: number) => dayKey(t) === dayKey(Date.now());
 const clock = (t: number) => new Date(t).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+const lpText = (lp: number) => `${lp > 0 ? "+" : lp < 0 ? "−" : "±"}${Math.abs(lp)} LP`;
 
 function dayLabel(t: number) {
-  const d = new Date(t);
   const yesterday = new Date();
   yesterday.setDate(yesterday.getDate() - 1);
   if (isToday(t)) return "Today";
-  if (d.toDateString() === yesterday.toDateString()) return "Yesterday";
-  return d.toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short" });
-}
-
-/** Session row; the record, LP and streaks count only the games the filters show. */
-function SessionHead({
-  session: s,
-  shown,
-  open,
-  onToggle,
-}: {
-  session: Session;
-  shown: GameSummary[];
-  open: boolean;
-  onToggle: () => void;
-}) {
-  const count = s.games.length;
-  const t = tally(shown);
-  const filtered = shown.length < count;
-  return (
-    <div className="lib-session" role="row">
-      <button className="lib-session-title" aria-expanded={open} onClick={onToggle} title={open ? "Hide these games" : "Show these games"}>
-        {open ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
-        <strong>{dayLabel(s.start)}</strong>
-        <span className="muted">
-          {clock(s.start)}–{clock(s.end)} · {count} game{count === 1 ? "" : "s"}
-          {filtered ? ` (${shown.length} shown)` : ""}
-        </span>
-      </button>
-      <span className="lib-session-right">
-        {t.lossStreak >= TILT_STREAK ? (
-          <span
-            className="pill bad"
-            title={t.endsOnLosses >= TILT_STREAK ? "The session ended on a losing streak" : "Longest losing streak this session"}
-          >
-            {t.lossStreak} losses in a row
-          </span>
-        ) : t.winStreak >= TILT_STREAK ? (
-          <span className="pill ok">{t.winStreak} wins in a row</span>
-        ) : null}
-        {t.wins + t.losses > 0 && (
-          <span className="num" title={filtered ? "Only the games shown" : undefined}>
-            <span className="win-text">{t.wins}W</span> <span className="loss-text">{t.losses}L</span>
-            {t.lp != null && (
-              <>
-                {" "}
-                · <LpChange lp={t.lp} />
-              </>
-            )}
-          </span>
-        )}
-      </span>
-    </div>
-  );
+  if (dayKey(t) === yesterday.toDateString()) return "Yesterday";
+  return new Date(t).toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short" });
 }
 
 export default function Library({
@@ -284,17 +207,8 @@ export default function Library({
   const [role, setRole] = useState("all");
   const [result, setResult] = useState<ResultFilter>("all");
   const [date, setDate] = useState<DateFilter>("all");
-  const [sessionsOn, setSessionsOn] = useState(loadSessionsOn);
+  const [moreFilters, setMoreFilters] = useState(false);
   const [sort, setSort] = useState<SortOrder>("newest");
-  const toggleSessions = (on: boolean) => {
-    setSessionsOn(on);
-    try {
-      localStorage.setItem(SESSIONS_KEY, on ? "1" : "0");
-    } catch {
-      /* not remembered */
-    }
-  };
-
   // Start with the default filters from the settings (the queue one is set by the app).
   useEffect(() => {
     getViewDefaults().then(({ library: d }) => {
@@ -348,107 +262,135 @@ export default function Library({
       : sort === "biggest"
         ? [...matching].sort((a, b) => (b.videoBytes ?? 0) - (a.videoBytes ?? 0))
         : matching;
-  const shownBytes = filtered.reduce((sum, g) => sum + (g.videoBytes ?? 0), 0);
-  // Sessions only make sense in time order (newest first).
-  const grouped = sessionsOn && sort === "newest";
-
+  // Days only make sense in time order (newest first).
+  const grouped = sort === "newest";
   const inGame = status?.gameId != null;
+  const cols = 9 + (cloudEnabled ? 1 : 0);
 
   const row = (g: GameSummary) => {
     const mins = minutes(g);
-    const result = g.result === "Win" ? "win" : g.result === "Lose" ? "loss" : "";
+    const t = Date.parse(g.startedAt);
     return (
-      <div key={g.id} className="lib-row" role="row" onClick={() => onOpen(g.id)}>
-        <span className={`lib-res ${result}`} aria-label={g.result ?? "No result"} />
-        <span className="lib-champ">
-          <ChampionIcon name={g.champion} size={24} />
-          {/* The click goes up to the row. */}
-          <button className="lib-name">
-            {g.champion ?? "Unknown"}
-          </button>
-          {g.opponent && <span className="faint lib-vs">vs {g.opponent}</span>}
-          {(g.notes || g.markerCount > 0) && <StickyNote size={13} className="note-flag" aria-label="Has notes" />}
-          <button
-            className={`lib-star ${g.favorite ? "on" : ""}`}
-            title={g.favorite ? "Remove from favourites" : "Favourite (never auto-deleted)"}
-            aria-pressed={g.favorite}
-            onClick={(e) => {
-              e.stopPropagation();
-              toggleFavorite(g);
-            }}
-          >
-            <Star size={13} fill={g.favorite ? "currentColor" : "none"} />
-          </button>
-        </span>
-        <span className="muted lib-queue">
+      <tr key={g.id} className="g" onClick={() => onOpen(g.id)}>
+        <td>
+          <span className={`res ${g.result === "Win" ? "win" : g.result === "Lose" ? "loss" : ""}`} aria-label={g.result ?? "No result"} />
+        </td>
+        <td>
+          <div className="champ">
+            <ChampionIcon name={g.champion} size={22} />
+            <span>{g.champion ?? "Unknown"}</span>
+            {g.opponent && <span className="faint">vs {g.opponent}</span>}
+            {(g.notes || g.markerCount > 0) && <StickyNote size={12} className="faint" aria-label="Has notes" />}
+            <button
+              className={`fav ${g.favorite ? "on" : ""}`}
+              title={g.favorite ? "Favourite: click to remove" : "Favourite (never auto-deleted)"}
+              aria-pressed={g.favorite}
+              onClick={(e) => {
+                e.stopPropagation();
+                toggleFavorite(g);
+              }}
+            >
+              {g.favorite ? "★" : "☆"}
+            </button>
+          </div>
+        </td>
+        <td className="muted">
           {queueName(g.queueId)}
-          {g.position && <span className="faint"> · {POSITIONS[g.position] ?? g.position}</span>}
-        </span>
-        <span className="num">
-          {g.kills ?? "–"} / <span className="loss-text">{g.deaths ?? "–"}</span> / {g.assists ?? "–"}
-        </span>
-        <span className="num muted">
-          {g.cs != null ? (
-            <>
-              {g.cs}
-              {mins > 0 && <span className="faint"> ({(g.cs / mins).toFixed(1)})</span>}
-            </>
-          ) : (
-            "—"
-          )}
-        </span>
-        <span className="num muted">{formatDuration(g.startedAt, g.endedAt)}</span>
-        <span className="num">
-          {g.lpChange != null ? <LpChange lp={g.lpChange} title={g.rank ? `${g.rank} after this game` : undefined} /> : ""}
-        </span>
-        <span className="num muted lib-moments">
-          {g.highlightCount} <span className="faint">hl</span>
-          {g.clipCount > 0 && (
-            <>
-              {" "}
-              · {g.clipCount} <span className="faint">clip{g.clipCount === 1 ? "" : "s"}</span>
-            </>
-          )}
-        </span>
-        <span className="num muted" title={new Date(g.startedAt).toLocaleString()}>
-          {sort === "biggest" && g.videoBytes > 0
+        </td>
+        <td className="num">
+          {g.kills ?? "–"} / <span className="l">{g.deaths ?? "–"}</span> / {g.assists ?? "–"}
+        </td>
+        <td className="num muted">
+          {g.cs ?? "—"}
+          {g.cs != null && mins > 0 && <span className="faint"> ({(g.cs / mins).toFixed(1)})</span>}
+        </td>
+        <td className="num muted">{formatDuration(g.startedAt, g.endedAt)}</td>
+        <td className={`num ${(g.lpChange ?? 0) > 0 ? "w" : "l"}`} title={g.rank ? `${g.rank} after this game` : undefined}>
+          {g.lpChange != null ? lpText(g.lpChange) : ""}
+        </td>
+        <td className="muted num">
+          {g.highlightCount} <span className="faint">hl</span> · {g.clipCount} <span className="faint">clips</span>
+        </td>
+        <td className="muted" title={new Date(t).toLocaleString()}>
+          {sort === "biggest"
             ? formatBytes(g.videoBytes)
             : grouped
-              ? clock(Date.parse(g.startedAt))
-              : new Date(g.startedAt).toLocaleDateString(undefined, { day: "numeric", month: "short" }) +
-                " " +
-                clock(Date.parse(g.startedAt))}
-        </span>
-        {cloudEnabled && <CloudStatus game={g} />}
-      </div>
+              ? clock(t)
+              : `${new Date(t).toLocaleDateString(undefined, { day: "numeric", month: "short" })} ${clock(t)}`}
+        </td>
+        {cloudEnabled && (
+          <td>
+            <CloudStatus game={g} />
+          </td>
+        )}
+      </tr>
     );
   };
 
-  // Sessions come from all games (so a filter doesn't split one); only matching games are listed.
-  const sessions = useMemo(() => groupSessions(games), [games]);
-  const filteredIds = new Set(filtered.map((g) => g.id));
-  const shownSessions = sessions
-    .map((sess) => ({ ...sess, shown: sess.games.filter((g) => filteredIds.has(g.id)) }))
-    .filter((sess) => sess.shown.length > 0);
-  // Today's sessions start open, older ones closed; with a filter or search
-  // on, all start open so the matches aren't hidden.
+  // Today starts open, older days closed; with a filter or search on, all
+  // start open so the matches aren't hidden.
   const [, rerender] = useState(0);
   const narrowed = matching.length < games.length;
-  const isOpen = (sess: Session) => sessionOpen.get(sessionKey(sess)) ?? (narrowed || isToday(sess.end));
-  const toggleSession = (sess: Session) => {
-    sessionOpen.set(sessionKey(sess), !isOpen(sess));
+  const isOpen = (d: Day) => dayOpen.get(d.key) ?? (narrowed || isToday(d.start));
+  const toggleDay = (d: Day) => {
+    dayOpen.set(d.key, !isOpen(d));
     rerender((n) => n + 1);
   };
 
+  const dayRow = (d: Day) => {
+    const t = tally(d.games);
+    const open = isOpen(d);
+    return (
+      <tr key={`d-${d.key}`} className="day">
+        <td colSpan={cols}>
+          <button className="day-toggle" aria-expanded={open} onClick={() => toggleDay(d)} title={open ? "Hide these games" : "Show these games"}>
+            <span className="faint">{open ? "▾" : "▸"}</span> {dayLabel(d.start)}
+            {!open && (
+              <span className="faint">
+                {" "}
+                · {d.games.length} game{d.games.length === 1 ? "" : "s"}
+              </span>
+            )}
+          </button>
+          <span className="day-sum num">
+            {t.lossStreak >= TILT_STREAK ? (
+              <span
+                className="pill l"
+                title={t.endsOnLosses >= TILT_STREAK ? "The day ended on a losing streak" : "Longest losing streak this day"}
+              >
+                {t.lossStreak} losses in a row
+              </span>
+            ) : t.winStreak >= TILT_STREAK ? (
+              <span className="pill w">{t.winStreak} wins in a row</span>
+            ) : null}
+            {t.wins}W {t.losses}L
+            {t.lp != null && (
+              <>
+                {" · "}
+                <span className={t.lp >= 0 ? "w" : "l"}>{lpText(t.lp)}</span>
+              </>
+            )}
+          </span>
+        </td>
+      </tr>
+    );
+  };
+
+  const chips: [string, () => void][] = [
+    ...(champion !== "all" ? ([[champion, () => setFilter({ ...filter, champion: "all" })]] as [string, () => void][]) : []),
+    ...(queue !== "all" ? ([[queueName(Number(queue)), () => setFilter({ ...filter, queue: "all" })]] as [string, () => void][]) : []),
+  ];
+  const extraFilters = (role !== "all" ? 1 : 0) + (date !== "all" ? 1 : 0) + (sort !== "newest" ? 1 : 0) + (favoritesOnly ? 1 : 0);
+
   return (
-    <main className="app lib">
+    <div className="page lib">
       {inGame && (
         <section className="pane live-pane">
           <h4>
             Current game <span className="num">{status?.eventCount} events</span>
           </h4>
           <p className="live-game">
-            <ChampionIcon name={status?.champion} size={28} />
+            <ChampionIcon name={status?.champion} size={22} />
             {status?.champion ?? "Loading…"} · {queueName(status?.queueId ?? null)}
           </p>
           {feed.length > 0 && (
@@ -464,15 +406,17 @@ export default function Library({
         </section>
       )}
 
-      <div className="lib-toolbar">
-        <label className="lib-search">
-          <Search size={15} className="faint" />
+      <div className="toolbar">
+        <label className="search">
+          <span className="faint">⌕</span>
           <input
-            type="search"
-            placeholder="Search champions, opponents, notes…"
+            id="lib-search"
             value={search}
+            placeholder="Search champions, opponents, queues…"
+            autoComplete="off"
             onChange={(e) => setSearch(e.target.value)}
           />
+          <kbd>Ctrl K</kbd>
         </label>
         <div className="seg" role="group" aria-label="Result">
           {RESULT_SEGMENTS.map(([value, label]) => (
@@ -481,102 +425,97 @@ export default function Library({
             </button>
           ))}
         </div>
-        <button className={`lib-chip ${favoritesOnly ? "on" : ""}`} aria-pressed={favoritesOnly} onClick={() => setFavoritesOnly(!favoritesOnly)}>
-          <Star size={13} fill={favoritesOnly ? "currentColor" : "none"} /> Favourites
+        {chips.map(([label, clear]) => (
+          <button key={label} className="chip on" onClick={clear} title="Remove this filter">
+            {label} ✕
+          </button>
+        ))}
+        <button
+          className={`chip ${moreFilters || extraFilters ? "on" : ""}`}
+          aria-expanded={moreFilters}
+          onClick={() => setMoreFilters(!moreFilters)}
+          title="Champion, queue, role, date, favourites and order"
+        >
+          Filters{extraFilters ? <b> {extraFilters}</b> : ""}
         </button>
       </div>
 
-      <div className="lib-toolbar lib-filters">
-        <select value={champion} onChange={(e) => setFilter({ ...filter, champion: e.target.value })} aria-label="Champion">
-          <option value="all">All champions</option>
-          {champions.map((c) => (
-            <option key={c}>{c}</option>
-          ))}
-        </select>
-        <select value={queue} onChange={(e) => setFilter({ ...filter, queue: e.target.value })} aria-label="Queue">
-          <option value="all">All queues</option>
-          {queues.map((q) => (
-            <option key={q} value={q}>
-              {queueName(q)}
-            </option>
-          ))}
-        </select>
-        <select value={role} onChange={(e) => setRole(e.target.value)} aria-label="Role">
-          <option value="all">All roles</option>
-          {Object.entries(POSITIONS).map(([id, name]) => (
-            <option key={id} value={id}>
-              {name}
-            </option>
-          ))}
-        </select>
-        <select value={date} onChange={(e) => setDate(e.target.value as DateFilter)} aria-label="Date">
-          {DATES.map((d) => (
-            <option key={d.value} value={d.value}>
-              {d.label}
-            </option>
-          ))}
-        </select>
-        <select value={sort} onChange={(e) => setSort(e.target.value as SortOrder)} aria-label="Sort">
-          {SORTS.map(([v, label]) => (
-            <option key={v} value={v}>
-              {label}
-            </option>
-          ))}
-        </select>
-        <label
-          className={`toggle inline-toggle ${sort !== "newest" ? "disabled" : ""}`}
-          title={sort === "newest" ? "Group games played close together (less than 90 minutes apart)" : "Sessions show when sorted newest first"}
-        >
-          <input type="checkbox" checked={sessionsOn} onChange={(e) => toggleSessions(e.target.checked)} />
-          Sessions
-        </label>
-        {(champion !== "all" || queue !== "all") && (
-          <button className="lib-chip on" onClick={() => setFilter({ champion: "all", queue: "all" })} title="Clear the champion and queue filter">
-            {[champion !== "all" && champion, queue !== "all" && queueName(Number(queue))].filter(Boolean).join(" · ")}
-            <X size={13} />
+      {moreFilters && (
+        <div className="toolbar more-filters">
+          <select value={champion} onChange={(e) => setFilter({ ...filter, champion: e.target.value })} aria-label="Champion">
+            <option value="all">All champions</option>
+            {champions.map((c) => (
+              <option key={c}>{c}</option>
+            ))}
+          </select>
+          <select value={queue} onChange={(e) => setFilter({ ...filter, queue: e.target.value })} aria-label="Queue">
+            <option value="all">All queues</option>
+            {queues.map((q) => (
+              <option key={q} value={q}>
+                {queueName(q)}
+              </option>
+            ))}
+          </select>
+          <select value={role} onChange={(e) => setRole(e.target.value)} aria-label="Role">
+            <option value="all">All roles</option>
+            {Object.entries(POSITIONS).map(([id, name]) => (
+              <option key={id} value={id}>
+                {name}
+              </option>
+            ))}
+          </select>
+          <select value={date} onChange={(e) => setDate(e.target.value as DateFilter)} aria-label="Date">
+            {DATES.map((d) => (
+              <option key={d.value} value={d.value}>
+                {d.label}
+              </option>
+            ))}
+          </select>
+          <select value={sort} onChange={(e) => setSort(e.target.value as SortOrder)} aria-label="Order">
+            {SORTS.map(([v, label]) => (
+              <option key={v} value={v}>
+                {label}
+              </option>
+            ))}
+          </select>
+          <button className={`chip ${favoritesOnly ? "on" : ""}`} aria-pressed={favoritesOnly} onClick={() => setFavoritesOnly(!favoritesOnly)}>
+            ★ Favourites only
           </button>
-        )}
-        <span className="muted small lib-count num">
-          {filtered.length} of {games.length}
-          {shownBytes > 0 && ` · ${formatBytes(shownBytes)}`}
-        </span>
-      </div>
-
-      {filtered.length > 0 && <LibrarySummary games={filtered} />}
-
-      {filtered.length === 0 ? (
-        <p className="muted empty">
-          {games.length === 0 ? "No games yet — start a game and it will appear here." : "No games match these filters."}
-        </p>
-      ) : (
-        <div className={`lib-table ${cloudEnabled ? "with-cloud" : ""}`} role="table" aria-label="Recorded games">
-          <div className="lib-row lib-head" role="row">
-            <span />
-            <span>Champion</span>
-            <span className="lib-queue">Queue</span>
-            <span>KDA</span>
-            <span>CS</span>
-            <span>Length</span>
-            <span>LP</span>
-            <span className="lib-moments">Moments</span>
-            <span>{sort === "biggest" ? "Size" : "Time"}</span>
-            {cloudEnabled && <span />}
-          </div>
-          {grouped
-            ? shownSessions.flatMap((sess) => [
-                <SessionHead
-                  key={`s-${sessionKey(sess)}`}
-                  session={sess}
-                  shown={sess.shown}
-                  open={isOpen(sess)}
-                  onToggle={() => toggleSession(sess)}
-                />,
-                ...(isOpen(sess) ? sess.shown.map(row) : []),
-              ])
-            : filtered.map(row)}
         </div>
       )}
-    </main>
+
+      <LibrarySummary games={filtered} />
+
+      <table className="games">
+        <thead>
+          <tr>
+            <th />
+            <th>Champion</th>
+            <th>Queue</th>
+            <th>KDA</th>
+            <th>CS</th>
+            <th>Length</th>
+            <th>LP</th>
+            <th>Moments</th>
+            <th>{sort === "biggest" ? "Size" : "Time"}</th>
+            {cloudEnabled && <th />}
+          </tr>
+        </thead>
+        <tbody>
+          {filtered.length === 0 ? (
+            <tr>
+              <td colSpan={cols} className="muted empty-row">
+                {games.length === 0 ? "No games yet. Start a game and it will appear here." : "No games match these filters."}
+              </td>
+            </tr>
+          ) : grouped ? (
+            groupDays(filtered).flatMap((d) => [dayRow(d), ...(isOpen(d) ? d.games.map(row) : [])])
+          ) : (
+            filtered.map(row)
+          )}
+        </tbody>
+      </table>
+    </div>
   );
 }
 

@@ -1,0 +1,1070 @@
+/* The "Command" layout with the Rose Quartz colours, ported 1:1 from the
+   design lab (design-lab/site/styles.css, ?v=classic&c=rose). Loaded after
+   App.css, so these rules win over the older ones with the same names. */
+
+:root {
+  --panel: var(--surface);
+  --raise: var(--surface-2);
+  --line: var(--border);
+  --acc: var(--accent);
+  --acc2: var(--accent-soft);
+  --obj: #f2c27a;
+  --assist: var(--accent);
+  --objective: #f2c27a;
+  --multikill: #f2c27a;
+  --mono: ui-monospace, "Cascadia Mono", Consolas, monospace;
+  --row: 34px;
+  --radius: 8px;
+  font: 13px/1.45 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+}
+
+button,
+input,
+select,
+textarea {
+  font: inherit;
+  color: inherit;
+}
+
+:focus-visible {
+  outline: 2px solid var(--acc);
+  outline-offset: 2px;
+}
+
+.num {
+  font-variant-numeric: tabular-nums;
+}
+.muted {
+  color: var(--muted);
+}
+.faint {
+  color: var(--faint);
+}
+.w {
+  color: var(--win);
+}
+.l {
+  color: var(--loss);
+}
+
+kbd {
+  font: 11px var(--mono);
+  color: var(--faint);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  padding: 0 5px;
+  background: var(--bg);
+}
+
+/* ---------- app frame ---------- */
+.shell {
+  display: grid;
+  grid-template-columns: 220px minmax(0, 1fr);
+  height: 100vh;
+  min-height: 0;
+}
+
+.content {
+  min-width: 0;
+  overflow: auto;
+  padding: 18px 26px 40px;
+}
+
+/* Other pages keep their own markup; only the frame around them changes. */
+.content > .app {
+  max-width: none;
+  margin: 0;
+  padding: 0;
+}
+
+aside.side {
+  border-right: 1px solid var(--line);
+  padding: 14px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  background: var(--bg);
+  overflow: auto;
+}
+
+.side .brand {
+  font-weight: 650;
+  font-size: 13px;
+  color: var(--text);
+  padding: 4px 10px 14px;
+  margin: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  letter-spacing: -0.01em;
+}
+
+.side .brand i {
+  width: 18px;
+  height: 18px;
+  border-radius: 5px;
+  background: linear-gradient(135deg, var(--acc2), var(--acc));
+}
+
+.nav {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 10px;
+  border-radius: 6px;
+  color: var(--muted);
+  border: 0;
+  background: none;
+  text-align: left;
+  width: 100%;
+  cursor: pointer;
+}
+
+.nav:hover {
+  color: var(--text);
+  background: var(--raise);
+}
+
+.nav.on {
+  background: color-mix(in srgb, var(--acc) 14%, var(--panel));
+  color: var(--text);
+  box-shadow: inset 2px 0 0 var(--acc);
+}
+
+.nav.on .count {
+  color: var(--acc);
+}
+
+.nav kbd {
+  margin-left: auto;
+}
+
+.nav .count {
+  margin-left: auto;
+  color: var(--faint);
+  font-size: 11px;
+}
+
+.nav img,
+.nav .champ-icon {
+  width: 22px;
+  height: 22px;
+  border-radius: 5px;
+  flex: none;
+}
+
+.navsec {
+  margin: 16px 10px 6px;
+  font-size: 11px;
+  color: var(--faint);
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+
+.side-transfers {
+  margin-top: 12px;
+}
+
+.rec {
+  margin-top: auto;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.rec .dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--win);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--win) 20%, transparent);
+  flex: none;
+}
+
+.rec.recording .dot {
+  background: var(--loss);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--loss) 25%, transparent);
+}
+
+.rec.off .dot {
+  background: var(--faint);
+  box-shadow: none;
+}
+
+/* ---------- toolbar, chips, kpis ---------- */
+.toolbar {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin-bottom: 14px;
+  flex-wrap: wrap;
+}
+
+.search {
+  flex: 1;
+  min-width: 220px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  padding: 0 10px;
+}
+
+.search input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  background: none;
+  outline: none;
+  padding: 7px 0;
+}
+
+.chip {
+  width: auto;
+  height: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  border-radius: 6px;
+  padding: 6px 10px;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.chip b {
+  color: var(--text);
+  font-weight: 500;
+}
+
+.chip.on {
+  border-color: color-mix(in srgb, var(--acc) 60%, var(--line));
+  color: var(--text);
+}
+
+.seg {
+  display: inline-flex;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  padding: 2px;
+}
+
+.seg button {
+  border: 0;
+  background: none;
+  padding: 4px 10px;
+  border-radius: 5px;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.seg button.on {
+  background: color-mix(in srgb, var(--acc) 20%, var(--raise));
+  color: var(--text);
+}
+
+.more-filters select {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 5px 8px;
+  font-size: 13px;
+}
+
+.kpis {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 1px;
+  background: var(--line);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  overflow: hidden;
+  margin-bottom: 18px;
+}
+
+.kpi {
+  background: var(--panel);
+  padding: 10px 14px;
+}
+
+.kpi span {
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.kpi strong {
+  display: block;
+  font-size: 18px;
+  font-weight: 600;
+  margin-top: 2px;
+  color: var(--text);
+}
+
+.kpi:first-child strong {
+  color: var(--acc);
+}
+
+.kpi strong.w {
+  color: var(--win);
+}
+
+.kpi strong.l {
+  color: var(--loss);
+}
+
+/* ---------- game table ---------- */
+table.games {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.games th {
+  text-align: left;
+  font-weight: 500;
+  color: var(--faint);
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  padding: 6px 8px;
+  white-space: nowrap;
+}
+
+.games td {
+  padding: 0 8px;
+  height: var(--row);
+  border-top: 1px solid var(--line);
+  white-space: nowrap;
+}
+
+.games tr.day td {
+  color: var(--muted);
+  font-size: 11px;
+  height: auto;
+  padding: 16px 8px 6px;
+  border-top: 0;
+}
+
+.games tr.day .day-sum {
+  float: right;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.games tr.day .day-sum .pill {
+  font-size: 10px;
+  padding: 0 7px;
+}
+
+.day-toggle {
+  padding: 0;
+  border: 0;
+  background: none;
+  font-size: 11px;
+  color: color-mix(in srgb, var(--acc) 55%, var(--muted));
+  cursor: pointer;
+}
+
+.day-toggle:hover {
+  color: var(--acc);
+}
+
+.games tr.g {
+  cursor: pointer;
+}
+
+.games tr.g:hover td {
+  background: color-mix(in srgb, var(--acc) 7%, var(--raise));
+}
+
+.games tr.g:hover .champ > span:first-of-type {
+  color: var(--acc);
+}
+
+.games .empty-row {
+  height: 60px;
+}
+
+.res {
+  display: inline-block;
+  width: 3px;
+  height: 20px;
+  border-radius: 2px;
+  vertical-align: middle;
+  background: var(--line);
+}
+
+.res.win {
+  background: var(--win);
+}
+
+.res.loss {
+  background: var(--loss);
+}
+
+.champ {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.champ img,
+.champ .champ-icon {
+  width: 22px;
+  height: 22px;
+  border-radius: 5px;
+  object-fit: cover;
+  flex: none;
+  background: var(--raise);
+}
+
+.champ .fav {
+  padding: 0 2px;
+  border: 0;
+  background: none;
+  color: var(--faint);
+  cursor: pointer;
+  visibility: hidden;
+}
+
+.games tr.g:hover .fav,
+.champ .fav:focus-visible,
+.champ .fav.on {
+  visibility: visible;
+}
+
+.champ .fav.on,
+.champ .fav:hover {
+  color: var(--obj);
+}
+
+.games .cloud-status {
+  display: inline-grid;
+  vertical-align: middle;
+}
+
+.live-pane {
+  margin-bottom: 14px;
+}
+
+.live-pane .live-game {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 12px 0;
+  margin: 0;
+}
+
+.live-pane .feed {
+  margin: 6px 0 0;
+  padding: 0 12px 8px;
+  max-height: 200px;
+}
+
+/* ---------- buttons ---------- */
+.btn {
+  border: 1px solid var(--line);
+  background: var(--panel);
+  border-radius: 6px;
+  padding: 5px 10px;
+  color: var(--text);
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+  white-space: nowrap;
+  font-size: 13px;
+  font-weight: 400;
+  cursor: pointer;
+}
+
+.btn:hover:not(:disabled) {
+  background: var(--raise);
+  border-color: var(--line);
+}
+
+.btn.primary {
+  background: var(--acc);
+  border-color: var(--acc);
+  color: #0b0d12;
+  font-weight: 600;
+}
+
+.btn.primary:hover:not(:disabled) {
+  background: var(--acc);
+  border-color: var(--acc);
+  filter: brightness(1.06);
+}
+
+.btn.danger {
+  color: var(--loss);
+}
+
+.btn.on {
+  border-color: color-mix(in srgb, var(--acc) 60%, var(--line));
+  background: color-mix(in srgb, var(--acc) 14%, var(--panel));
+}
+
+.btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.icon,
+.ghead .actions button {
+  border: 0;
+  background: none;
+  color: var(--muted);
+  padding: 4px 6px;
+  border-radius: 5px;
+  display: inline-grid;
+  place-items: center;
+  cursor: pointer;
+}
+
+.icon:hover,
+.ghead .actions button:hover {
+  color: var(--text);
+  background: var(--raise);
+}
+
+.ghead .actions button.danger:last-child {
+  color: var(--loss);
+}
+
+.ghead .actions .fav-btn.on {
+  color: var(--obj);
+}
+
+/* ---------- game page ---------- */
+.ghead {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  margin-bottom: 14px;
+  flex-wrap: wrap;
+}
+
+.ghead .title {
+  font-size: 16px;
+  font-weight: 600;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--text);
+}
+
+.ghead .title img,
+.ghead .title .champ-icon {
+  width: 30px;
+  height: 30px;
+  border-radius: 7px;
+}
+
+.ghead .title .vs {
+  font-weight: 400;
+}
+
+.ghead .actions {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.ghead .actions svg {
+  width: 15px;
+  height: 15px;
+}
+
+.ghead .error {
+  max-width: 260px;
+  font-size: 12px;
+}
+
+.pill {
+  display: inline-block;
+  padding: 1px 8px;
+  border: 0;
+  border-radius: 99px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+  background: var(--raise);
+  white-space: nowrap;
+}
+
+.pill.w,
+.pill.win,
+.pill.ok {
+  color: var(--win);
+  background: color-mix(in srgb, var(--win) 16%, transparent);
+}
+
+.pill.l,
+.pill.loss,
+.pill.bad,
+.pill.rec {
+  color: var(--loss);
+  background: color-mix(in srgb, var(--loss) 16%, transparent);
+}
+
+.gv {
+  display: grid;
+  grid-template-columns: 240px minmax(0, 1fr) 260px;
+  gap: 16px;
+  align-items: start;
+}
+
+.gv-main,
+.gv-side {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+}
+
+.gv-main > .timeline-wrap {
+  margin-top: -6px;
+}
+
+.gv-main > .controls {
+  margin-top: -4px;
+}
+
+.pane {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  overflow: hidden;
+}
+
+.pane h4 {
+  margin: 0;
+  padding: 9px 12px;
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: color-mix(in srgb, var(--acc) 45%, var(--faint));
+  border-bottom: 1px solid var(--line);
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+
+.pane h4 .h4-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.link-btn {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--acc);
+  font-size: 11px;
+  font-weight: 500;
+  text-transform: none;
+  letter-spacing: 0;
+  cursor: pointer;
+}
+
+.link-btn:hover:not(:disabled) {
+  text-decoration: underline;
+}
+
+.link-btn:disabled {
+  color: var(--faint);
+  cursor: default;
+}
+
+.events-pane {
+  position: sticky;
+  top: 0;
+  max-height: calc(100vh - 110px);
+  overflow-y: auto;
+}
+
+.events-pane h4 {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--panel);
+}
+
+.ev {
+  display: flex;
+  align-items: center;
+}
+
+.ev:hover {
+  background: var(--raise);
+}
+
+.ev.on {
+  background: color-mix(in srgb, var(--acc) 14%, transparent);
+  box-shadow: inset 2px 0 0 var(--acc);
+}
+
+.ev-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  gap: 8px;
+  padding: 5px 0 5px 12px;
+  align-items: center;
+  cursor: pointer;
+  border: 0;
+  background: none;
+  text-align: left;
+}
+
+.ev-main:disabled {
+  cursor: default;
+}
+
+.ev-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ev time {
+  color: var(--muted);
+  width: 40px;
+  flex: none;
+  font-variant-numeric: tabular-nums;
+}
+
+.ev-clip {
+  padding: 4px 10px;
+  border: 0;
+  background: none;
+  color: var(--faint);
+  cursor: pointer;
+  visibility: hidden;
+}
+
+.ev:hover .ev-clip,
+.ev-clip:focus-visible {
+  visibility: visible;
+}
+
+.ev-clip:hover {
+  color: var(--acc);
+}
+
+.ev-empty {
+  padding: 10px 12px;
+  margin: 0;
+}
+
+.dotk {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex: none;
+}
+
+.k-kill,
+.k-multikill {
+  background: var(--win);
+}
+.k-death {
+  background: var(--loss);
+}
+.k-assist {
+  background: var(--acc);
+}
+.k-objective {
+  background: var(--obj);
+}
+
+.stat {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 6px 12px;
+}
+
+.stat span:first-child {
+  color: var(--muted);
+}
+
+.stat span:last-child {
+  text-align: right;
+}
+
+.teams {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  padding: 10px 12px;
+}
+
+.teams div {
+  display: flex;
+  gap: 4px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+
+.teams div + div {
+  justify-content: flex-end;
+}
+
+.teams span {
+  display: inline-flex;
+}
+
+.teams img,
+.teams .champ-icon {
+  border-radius: 5px;
+}
+
+.teams .me img,
+.teams .me .champ-icon {
+  border-radius: 7px;
+}
+
+/* The player is the app's own (VideoPlayer); just frame it like the preview. */
+.gv-main .player {
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+
+.gv-main .video.placeholder {
+  aspect-ratio: 16 / 9;
+  display: grid;
+  place-items: center;
+  padding: 20px;
+  text-align: center;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: radial-gradient(120% 120% at 30% 20%, color-mix(in srgb, var(--acc) 22%, #120f12), #070608);
+}
+
+.controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.controls .hint {
+  margin-left: auto;
+  white-space: nowrap;
+}
+
+.hint-btn {
+  padding: 0;
+  border: 0;
+  background: none;
+  cursor: pointer;
+}
+
+.hint-btn:hover {
+  color: var(--text);
+}
+
+.controls .keys-popover {
+  right: 0;
+  left: auto;
+}
+
+/* Timeline: a 40 px bar with event dots, like the preview. */
+.timeline-scroll {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+
+.timeline-axis,
+.timeline-zoom {
+  display: none;
+}
+
+.timeline .segment {
+  top: 3px;
+  bottom: 3px;
+  background: color-mix(in srgb, var(--acc) 10%, transparent);
+}
+
+.timeline .segment.best {
+  background: color-mix(in srgb, var(--obj) 14%, transparent);
+}
+
+.timeline .segment.edit-range {
+  background: color-mix(in srgb, var(--acc) 22%, transparent);
+  border-left: 2px solid var(--acc);
+  border-right: 2px solid var(--acc);
+}
+
+.timeline .marker {
+  width: 8px;
+  height: 8px;
+  margin: -4px 0 0 -4px;
+  border: 0;
+}
+
+.timeline .marker svg {
+  display: none;
+}
+
+.timeline .marker:hover {
+  transform: scale(1.6);
+}
+
+.timeline .marker.kill,
+.timeline .marker.multikill {
+  --c: var(--win);
+}
+
+.timeline .marker.death {
+  --c: var(--loss);
+}
+
+.timeline .marker.assist {
+  --c: var(--acc);
+}
+
+.timeline .marker.objective {
+  --c: var(--obj);
+}
+
+.timeline .playhead {
+  top: -3px;
+  background: var(--text);
+}
+
+/* Right column: the clips list sits in the stats pane, under its own heading. */
+.clips-sec h4 {
+  border-top: 1px solid var(--line);
+}
+
+.clips-sec .pane-note {
+  padding: 8px 12px 10px;
+  margin: 0;
+}
+
+.clips-sec .clip-list {
+  margin: 0;
+  padding: 0 0 4px;
+}
+
+.clips-sec .clip-list li {
+  padding-left: 12px;
+  padding-right: 8px;
+}
+
+.clips-sec .error,
+.clips-sec .notice {
+  padding: 0 12px;
+}
+
+.gv-side .items {
+  padding: 10px 12px 4px;
+  margin: 0;
+}
+
+.gv-side .card {
+  padding: 0;
+  overflow: hidden;
+  border-radius: var(--radius);
+  border-color: var(--line);
+  background: var(--panel);
+}
+
+.gv-side .card > h2,
+.gv-side .card > .card-head {
+  margin: 0;
+  padding: 9px 12px;
+  border-bottom: 1px solid var(--line);
+}
+
+.gv-side .card h2 {
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: color-mix(in srgb, var(--acc) 45%, var(--faint));
+}
+
+.gv-side .card > :not(h2):not(.card-head) {
+  margin-left: 12px;
+  margin-right: 12px;
+}
+
+.notes-card > :not(h4) {
+  margin-left: 12px;
+  margin-right: 12px;
+}
+
+.notes-card > textarea {
+  margin-top: 10px;
+  width: calc(100% - 24px);
+}
+
+.notes-card > :last-child {
+  margin-bottom: 10px;
+}
+
+.gv-main .card.editor {
+  border-radius: var(--radius);
+}
+
+/* Narrower windows: events under the stats on the right. */
+@media (max-width: 1360px) {
+  .gv {
+    grid-template-columns: minmax(0, 1fr) 260px;
+    grid-template-rows: auto 1fr;
+    grid-template-areas:
+      "main events"
+      "main side";
+  }
+
+  .gv > .events-pane {
+    grid-area: events;
+    position: static;
+    max-height: 360px;
+  }
+
+  .gv > .gv-main {
+    grid-area: main;
+  }
+
+  .gv > .gv-side {
+    grid-area: side;
+  }
+}
+
+@media (max-width: 900px) {
+  .shell {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  aside.side {
+    display: none;
+  }
+
+  .gv {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas: "main" "events" "side";
+  }
+
+  .kpis {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}

@@ -161,6 +161,8 @@ struct GameDetail {
     teams: Option<stats::Teams>,
     /// `+18 LP · Gold II` for ranked games once the client counted them.
     rank_line: Option<String>,
+    /// Size of the full recording on this PC (0 without one).
+    video_bytes: u64,
 }
 
 /// Clip files of a record that aren't on this PC.
@@ -399,6 +401,7 @@ async fn get_game(
         Ok(GameDetail {
             highlights: highlights::highlights(&record),
             video_path: video_path(&record, &root).map(|p| p.display().to_string()),
+            video_bytes: video_path(&record, &root).and_then(|p| std::fs::metadata(p).ok()).map_or(0, |m| m.len()),
             clips_dir: clips::clips_dir(&root, &record.id).display().to_string(),
             audio_tracks: clips::audio_tracks(ffmpeg.as_deref(), &root, &record),
             missing_clips: missing_clips(&root, &record),

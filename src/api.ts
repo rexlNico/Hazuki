@@ -194,6 +194,8 @@ export interface GameDetail {
   teams: Teams | null;
   /** "+18 LP · Gold II" for ranked games once the client counted them. */
   rankLine: string | null;
+  /** Size of the full recording on this PC (0 without one). */
+  videoBytes: number;
 }
 
 export interface GameStats {

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ChevronDown, ChevronLeft, ChevronRight, Copy, ExternalLink, FolderOpen, Keyboard, LoaderCircle, Pencil, Plus, RotateCcw, Scissors, Send, Skull, Star, Trash2, VideoOff, X } from "lucide-react";
-import { ChampionIcon, ClipKindIcon, ItemIcon, MomentIcon } from "./Icons";
+import { ChevronLeft, ChevronRight, Copy, ExternalLink, FolderOpen, LoaderCircle, Pencil, Plus, RotateCcw, Scissors, Send, Star, Trash2, VideoOff, X } from "lucide-react";
+import { ChampionIcon, ClipKindIcon, ItemIcon } from "./Icons";
 import Timeline from "./Timeline";
 import VideoPlayer, { isTyping } from "./VideoPlayer";
 import BuildOrder from "./BuildOrder";
@@ -20,6 +20,7 @@ import {
   deleteRecording,
   exportClip,
   renameClip,
+  formatBytes,
   formatTime,
   generateClips,
   getGame,
@@ -31,7 +32,6 @@ import {
   revealClip,
   setFavorite,
   shareClip,
-  TAG_LABEL,
   trackName,
   uploadClip,
   uploadRecording,
@@ -39,20 +39,11 @@ import {
   type AudioChoice,
   type Clip,
   type GameDetail,
-  type Highlight,
   type Json,
   type Marker,
-  type Moment,
   saveNotes,
 } from "../api";
 
-const KIND_LABEL: Record<Moment["kind"], string> = {
-  kill: "Kill",
-  multikill: "Multikill",
-  death: "Death",
-  assist: "Assist",
-  objective: "Objective",
-};
 
 interface Range {
   start: number;
@@ -79,6 +70,7 @@ const SHORTCUTS: [string, string][] = [
   ["< / >", "Slower / faster"],
   ["N / P", "Next / previous highlight"],
   ["D / Shift+D", "Next / previous death"],
+  ["C", "Clip from here"],
   ["] / [", "Next / previous marker"],
   ["↑ / ↓", "Volume"],
   ["M", "Mute"],
@@ -114,60 +106,55 @@ export default function GameView({ id, onBack }: { id: string; onBack: () => voi
   }, [id, reload]);
 
   return (
-    <main className="app game-page">
-      <header className="app-header game-header">
-        <button className="btn ghost" onClick={onBack}>
+    <div className="page game-page">
+      <div className="ghead">
+        <button className="btn" onClick={onBack}>
           ← Library
         </button>
         {detail && <GameTitle detail={detail} />}
         {detail && <GameActions detail={detail} reload={reload} onDeleted={onBack} />}
-      </header>
+      </div>
       {error && <p className="error">Could not load game: {error}</p>}
       {detail && <GameBody detail={detail} reload={reload} />}
-    </main>
+    </div>
   );
-}
-
-/** Whether a list in the events column is open; open by default, remembered under `key`. */
-function useOpenList(key: string): [boolean, () => void] {
-  const [open, setOpen] = useState(() => {
-    try {
-      return localStorage.getItem(key) !== "0";
-    } catch {
-      return true;
-    }
-  });
-  const toggle = () => {
-    setOpen(!open);
-    try {
-      localStorage.setItem(key, open ? "0" : "1");
-    } catch {
-      /* not remembered */
-    }
-  };
-  return [open, toggle];
 }
 
 /** Matches `storage::KEEP_DOWNLOADED_DAYS`. */
 const KEEP_DOWNLOADED_DAYS = 7;
 
+/** "Today 07:00 PM" / "Mon, 7 Dec 07:00 PM". */
+function when(iso: string) {
+  const d = new Date(iso);
+  const yesterday = new Date();
+  yesterday.setDate(yesterday.getDate() - 1);
+  const day =
+    d.toDateString() === new Date().toDateString()
+      ? "Today"
+      : d.toDateString() === yesterday.toDateString()
+        ? "Yesterday"
+        : d.toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short" });
+  return `${day} ${d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`;
+}
+
 function GameTitle({ detail: { record: r, rankLine, stats } }: { detail: GameDetail }) {
   const opponent = stats.opponent;
+  // "+18 LP · Gold II": the LP goes in the result pill, the rank in its tooltip.
+  const [lp, rank] = rankLine ? rankLine.split(" · ") : [null, null];
+  const win = r.result === "Win";
   return (
-    <div className="game-title">
-      <ChampionIcon name={r.champion} size={40} />
-      <h1>{r.champion ?? "Unknown champion"}</h1>
-      {opponent && <span className="muted game-vs">vs {opponent}</span>}
-      <span className={`pill ${r.result === "Win" ? "win" : r.result === "Lose" ? "loss" : ""}`}>
-        {r.result === "Win" ? "Victory" : r.result === "Lose" ? "Defeat" : (r.result ?? "No result")}
+    <>
+      <span className="title">
+        <ChampionIcon name={r.champion} size={30} />
+        {r.champion ?? "Unknown champion"}
+        {opponent && <span className="muted vs">vs {opponent}</span>}
       </span>
-      {rankLine && (
-        <span className={`pill lp-tag ${rankLine.startsWith("+") ? "win" : rankLine.startsWith("−") ? "loss" : ""}`}>
-          {rankLine}
-        </span>
-      )}
-      <span className="muted" title={`${queueName(r.queueId)} · ${new Date(r.startedAt).toLocaleString()}`}>
-        {queueName(r.queueId)} · {new Date(r.startedAt).toLocaleString()}
+      <span className={`pill ${win ? "w" : r.result === "Lose" ? "l" : ""}`} title={rank ? `${rank} after this game` : undefined}>
+        {win ? "Victory" : r.result === "Lose" ? "Defeat" : (r.result ?? "No result")}
+        {lp && ` · ${lp}`}
+      </span>
+      <span className="muted when" title={new Date(r.startedAt).toLocaleString()}>
+        {queueName(r.queueId)} · {when(r.startedAt)}
       </span>
       {r.downloadedAt && !r.videoRemoved && Date.now() - Date.parse(r.downloadedAt) < KEEP_DOWNLOADED_DAYS * 86_400_000 && (
         <span className="pill" title="Downloaded from the cloud: storage cleanup leaves it alone for a week">
@@ -183,7 +170,7 @@ function GameTitle({ detail: { record: r, rankLine, stats } }: { detail: GameDet
           Reduced quality
         </span>
       )}
-    </div>
+    </>
   );
 }
 
@@ -225,7 +212,7 @@ function GameActions(props: { detail: GameDetail; reload: () => void; onDeleted:
     });
 
   return (
-    <div className="game-actions">
+    <span className="actions">
       {error && <span className="error small">{error}</span>}
       <button
         className={`icon-btn fav-btn ${record.favorite ? "on" : ""}`}
@@ -266,7 +253,7 @@ function GameActions(props: { detail: GameDetail; reload: () => void; onDeleted:
       <button className="icon-btn danger" title="Delete game (recording, clips and stats)" aria-label="Delete game" onClick={removeGame}>
         <Trash2 size={16} />
       </button>
-    </div>
+    </span>
   );
 }
 
@@ -305,7 +292,6 @@ function GameBody({ detail, reload }: { detail: GameDetail; reload: () => void }
   const moments = useMemo(() => highlights.flatMap((h) => h.moments), [highlights]);
   const deaths = useMemo(() => moments.filter((m) => m.kind === "death"), [moments]);
   const best = useMemo(() => highlights.filter((h) => h.best), [highlights]);
-  const current = highlights.findIndex((h) => time >= h.start && time < h.end);
   const playList = playMode === "best" ? best : playMode === "highlights" ? highlights : null;
 
   const seek = (t: number) => {
@@ -450,6 +436,7 @@ function GameBody({ detail, reload }: { detail: GameDetail; reload: () => void }
   const reviewing = review != null && !playingClip ? deaths[review] : null;
 
   // Keys to jump between highlights, deaths and markers ("?" lists all keys).
+  const clipKeyRef = useRef<() => void>(() => {});
   const keys = useRef<(e: KeyboardEvent) => void>(() => {});
   keys.current = (e: KeyboardEvent) => {
     if (isTyping(e.target) || e.ctrlKey || e.altKey || e.metaKey) return;
@@ -486,6 +473,9 @@ function GameBody({ detail, reload }: { detail: GameDetail; reload: () => void }
         }
         break;
       }
+      case "c":
+        clipKeyRef.current();
+        break;
       case "]":
       case "[": {
         const target = nextOf(
@@ -506,28 +496,72 @@ function GameBody({ detail, reload }: { detail: GameDetail; reload: () => void }
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
+  /** Death review from the next death after the playhead (or the next one in the review). */
+  const nextDeath = () => {
+    if (review != null) {
+      if (review + 1 < deaths.length) reviewDeath(review + 1);
+      else endReview();
+      return;
+    }
+    const i = deaths.findIndex((d) => d.videoTime - REVIEW_BEFORE > time - 1);
+    reviewDeath(i === -1 ? 0 : i);
+  };
+  const clipFromHere = () => setRange({ start: time, end: Math.min(duration, time + 30) });
+  clipKeyRef.current = () => {
+    if (!range && duration > 0) clipFromHere();
+  };
+
+  // The moment playing now: the last one started up to 6 s ago.
+  const nowMoment = playingClip ? -1 : moments.reduce((on, m, i) => (m.videoTime - 5 <= time && time < m.videoTime + 6 ? i : on), -1);
+  const minutesPlayed = (detail.stats.duration ?? 0) / 60;
+  const s = detail.stats;
+  const statRows: [string, string][] = [
+    ["KDA", `${s.kills ?? "–"} / ${s.deaths ?? "–"} / ${s.assists ?? "–"}${s.kills != null ? ` (${(((s.kills ?? 0) + (s.assists ?? 0)) / Math.max(1, s.deaths ?? 0)).toFixed(2)})` : ""}`],
+    ["CS", s.cs == null ? "—" : `${s.cs}${minutesPlayed ? ` (${(s.cs / minutesPlayed).toFixed(1)}/min)` : ""}`],
+    ["Damage", s.damage == null ? "—" : Math.round(s.damage).toLocaleString()],
+    ["Gold", s.gold == null ? "—" : Math.round(s.gold).toLocaleString()],
+    ["Vision", s.vision == null ? "—" : String(Math.round(s.vision))],
+    ["Lane", s.opponent ? `vs ${s.opponent}` : "—"],
+    ["Length", s.duration ? formatTime(s.duration) : "—"],
+    ["Recording", detail.videoBytes > 0 ? formatBytes(detail.videoBytes) : record.videoRemoved ? "Deleted" : "—"],
+  ];
+
   return (
-    <div className="game-layout three">
-      <aside className="events-col">
-        {deaths.length > 0 && (
-          <DeathList
-            deaths={deaths}
-            current={review}
-            canSeek={!!detail.videoPath}
-            onReview={reviewDeath}
-          />
-        )}
+    <div className="gv">
+      <div className="pane events-pane">
+        <h4>
+          Events <span>{moments.length}</span>
+        </h4>
+        {moments.length === 0 && <p className="ev-empty muted">Nothing happened in this game.</p>}
+        {moments.map((m, i) => {
+          const h = highlights.find((x) => m.videoTime >= x.start && m.videoTime <= x.end);
+          return (
+            <div key={i} className={`ev ${i === nowMoment ? "on" : ""} ${review != null && deaths[review] === m ? "on" : ""}`}>
+              <button
+                className="ev-main"
+                disabled={!detail.videoPath}
+                onClick={() => (m.kind === "death" ? reviewDeath(deaths.indexOf(m)) : userSeek(Math.max(0, m.videoTime - 5)))}
+                title={m.kind === "death" ? "Watch this death" : "Jump here"}
+              >
+                <time>{formatTime(m.gameTime)}</time>
+                <span className={`dotk k-${m.kind}`} />
+                <span className="ev-label">{m.label}</span>
+              </button>
+              {detail.videoPath && (
+                <button
+                  className="ev-clip"
+                  title="Make a clip of this"
+                  onClick={() => setRange(h ? { start: h.start, end: h.end } : { start: Math.max(0, m.videoTime - 10), end: Math.min(duration || m.videoTime + 5, m.videoTime + 5) })}
+                >
+                  <Scissors size={13} />
+                </button>
+              )}
+            </div>
+          );
+        })}
+      </div>
 
-        <HighlightList
-          highlights={highlights}
-          current={playingClip ? -1 : current}
-          canSeek={!!detail.videoPath}
-          onSeek={userSeek}
-          onEdit={(h) => setRange({ start: h.start, end: h.end })}
-        />
-      </aside>
-
-      <section className="player-col">
+      <div className="gv-main">
         {src ? (
           <VideoPlayer
             src={src}
@@ -586,7 +620,7 @@ function GameBody({ detail, reload }: { detail: GameDetail; reload: () => void }
         )}
 
         {playingClip ? (
-          <div className="player-controls">
+          <div className="controls">
             <span>
               Playing clip: <strong>{playingClip.label}</strong>
             </span>
@@ -610,28 +644,42 @@ function GameBody({ detail, reload }: { detail: GameDetail; reload: () => void }
             )}
 
             {detail.videoPath && (
-              <div className="player-controls">
-                {highlights.length > 0 && (
-                  <>
-                    <button className="btn" onClick={() => jump(-1)}>
-                      ‹ Previous
-                    </button>
-                    <button className="btn" onClick={() => jump(1)}>
-                      Next {playMode === "best" ? "best moment" : "highlight"} ›
-                    </button>
-                  </>
-                )}
-                {!range && (
-                  <button
-                    className="btn"
-                    onClick={() => setRange({ start: time, end: Math.min(duration, time + 30) })}
-                  >
-                    ✂ Create clip here
+              <div className="controls">
+                <button className="btn" onClick={() => jump(-1)} disabled={highlights.length === 0}>
+                  ‹ Previous
+                </button>
+                <button className="btn" onClick={() => jump(1)} disabled={highlights.length === 0}>
+                  Next ›
+                </button>
+                <button className={`btn ${review != null ? "on" : ""}`} onClick={nextDeath} disabled={deaths.length === 0}>
+                  Next death <kbd>D</kbd>
+                </button>
+                {review != null && (
+                  <button className="btn" onClick={endReview}>
+                    Stop review
                   </button>
                 )}
-                <span className="keys-anchor">
-                  <button className="btn ghost" title="Keyboard shortcuts (?)" aria-expanded={showKeys} onClick={() => setShowKeys(!showKeys)}>
-                    <Keyboard size={15} /> Keys
+                {!range && (
+                  <button className="btn" onClick={clipFromHere}>
+                    ✂ Clip from here <kbd>C</kbd>
+                  </button>
+                )}
+                {best.length > 0 && (
+                  <div className="seg" role="group" aria-label="Play">
+                    <button className={playMode === "all" ? "on" : ""} onClick={() => setPlayMode("all")}>
+                      Whole game
+                    </button>
+                    <button className={playMode === "highlights" ? "on" : ""} onClick={() => setPlayMode("highlights")}>
+                      Highlights
+                    </button>
+                    <button className={playMode === "best" ? "on" : ""} onClick={() => setPlayMode("best")}>
+                      Best
+                    </button>
+                  </div>
+                )}
+                <span className="keys-anchor hint">
+                  <button className="hint-btn muted" title="All keys (?)" aria-expanded={showKeys} onClick={() => setShowKeys(!showKeys)}>
+                    Space play · ← → 10 s
                   </button>
                   {showKeys && (
                     <div className="keys-popover" role="dialog" aria-label="Keyboard shortcuts">
@@ -653,26 +701,6 @@ function GameBody({ detail, reload }: { detail: GameDetail; reload: () => void }
                     </div>
                   )}
                 </span>
-                {deaths.length > 0 && (
-                  <button className={`btn ${review != null ? "on" : ""}`} onClick={() => (review != null ? endReview() : reviewDeath(0))}>
-                    <Skull size={14} /> {review != null ? "End death review" : `Review deaths (${deaths.length})`}
-                  </button>
-                )}
-                {highlights.length > 0 && (
-                  <div className="segmented small play-mode" role="group" aria-label="Play">
-                    <button className={playMode === "all" ? "active" : ""} onClick={() => setPlayMode("all")}>
-                      Whole game
-                    </button>
-                    <button className={playMode === "highlights" ? "active" : ""} onClick={() => setPlayMode("highlights")}>
-                      Highlights
-                    </button>
-                    {best.length > 0 && (
-                      <button className={playMode === "best" ? "active" : ""} onClick={() => setPlayMode("best")}>
-                        Best moments
-                      </button>
-                    )}
-                  </div>
-                )}
               </div>
             )}
 
@@ -693,7 +721,7 @@ function GameBody({ detail, reload }: { detail: GameDetail; reload: () => void }
           </>
         )}
 
-        {detail.teams && <TeamsCard teams={detail.teams} me={record.champion} />}
+        {detail.teams && <TeamsPane teams={detail.teams} me={record.champion} />}
 
         <NotesCard
           gameId={gameId}
@@ -707,64 +735,28 @@ function GameBody({ detail, reload }: { detail: GameDetail; reload: () => void }
           }}
           onSeek={(t) => userSeek(Math.max(0, t - 3))}
         />
-      </section>
+      </div>
 
-      <aside className="stats-col">
-        <StatsPanel detail={detail} />
-        <ClipList
-          detail={detail}
-          playing={playingClip}
-          onPlay={setPlayingClip}
-          reload={reload}
-        />
+      <div className="gv-side">
+        <div className="pane">
+          <h4>Stats</h4>
+          {statRows.map(([k, v]) => (
+            <div key={k} className="stat">
+              <span>{k}</span>
+              <span className="num">{v}</span>
+            </div>
+          ))}
+          <ClipList detail={detail} playing={playingClip} onPlay={setPlayingClip} reload={reload} />
+        </div>
+        <ItemsAndBuild detail={detail} />
         <BuildOrder
           build={record.build ?? []}
           canSeek={!!detail.videoPath}
           // Game clock → video time, starting a moment before the purchase.
           onSeek={(gameTime) => userSeek(Math.max(0, gameTime + (record.gameTimeOffset ?? 0) - 3))}
         />
-      </aside>
-    </div>
-  );
-}
-
-function DeathList(props: {
-  deaths: Moment[];
-  current: number | null;
-  canSeek: boolean;
-  onReview: (i: number) => void;
-}) {
-  const { deaths, current, canSeek, onReview } = props;
-  const [open, toggle] = useOpenList("hazuki.game.deathsOpen");
-  return (
-    <section className="card">
-      <div className="card-head">
-        <button className="card-toggle" aria-expanded={open} onClick={toggle}>
-          {open ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
-          <h2>Deaths</h2>
-          <span className="muted small">{deaths.length}</span>
-        </button>
-        {open && <span className="muted small">Each one plays from {REVIEW_BEFORE}s before and pauses just after</span>}
       </div>
-      {open && (
-      <ul className="highlights">
-        {deaths.map((d, i) => (
-          <li key={i} className={`highlight-row ${i === current ? "active" : ""}`}>
-            <button className="highlight-main" onClick={() => onReview(i)} disabled={!canSeek}>
-              <span className="time">{formatTime(d.gameTime)}</span>
-              <span className="highlight-label">{d.label}</span>
-              <span className="kinds">
-                {[d.champion, ...(d.helpers ?? [])].filter(Boolean).map((c, j) => (
-                  <ChampionIcon key={`${c}-${j}`} name={c} size={22} />
-                ))}
-              </span>
-              <span className="muted num small">{d.helpers?.length ? `+${d.helpers.length}` : "1v1"}</span>
-            </button>
-          </li>
-        ))}
-      </ul>
-      )}
-    </section>
+    </div>
   );
 }
 
@@ -911,82 +903,6 @@ function ClipEditor(props: {
   );
 }
 
-function HighlightList(props: {
-  highlights: Highlight[];
-  current: number;
-  canSeek: boolean;
-  onSeek: (t: number) => void;
-  onEdit: (h: Highlight) => void;
-}) {
-  const { highlights, current, canSeek, onSeek, onEdit } = props;
-  const bestCount = highlights.filter((h) => h.best).length;
-  const [onlyBest, setOnlyBest] = useState(false);
-  const [open, toggle] = useOpenList("hazuki.game.highlightsOpen");
-  if (highlights.length === 0) {
-    return <p className="muted card">No highlights in this game.</p>;
-  }
-  const shown = highlights.map((h, i) => [h, i] as const).filter(([h]) => !onlyBest || h.best);
-  return (
-    <section className="card">
-      <div className="card-head">
-        <button className="card-toggle" aria-expanded={open} onClick={toggle}>
-          {open ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
-          <h2>Highlights</h2>
-          <span className="muted small">{highlights.length}</span>
-        </button>
-        {open && bestCount > 0 && (
-          <div className="segmented small" role="group" aria-label="Show">
-            <button className={!onlyBest ? "active" : ""} onClick={() => setOnlyBest(false)}>
-              All {highlights.length}
-            </button>
-            <button className={onlyBest ? "active" : ""} onClick={() => setOnlyBest(true)}>
-              <Star size={12} /> Best {bestCount}
-            </button>
-          </div>
-        )}
-      </div>
-      {open && (
-      <ul className="highlights">
-        {shown.map(([h, i]) => (
-          <li key={i} className={`highlight-row ${i === current ? "active" : ""} ${h.best ? "best" : ""}`}>
-            <button className="highlight-main" onClick={() => onSeek(h.start)} disabled={!canSeek}>
-              <span className="time">{formatTime(h.moments[0].gameTime)}</span>
-              <span className="highlight-label">
-                {h.best && <Star size={13} className="best-star" aria-label="Best moment" />}
-                {h.label}
-                {h.tags
-                  .filter((t) => TAG_LABEL[t] && !h.label.toLowerCase().includes(TAG_LABEL[t].toLowerCase()))
-                  .map((t) => (
-                    <span key={t} className={`tag-pill ${t}`}>
-                      {TAG_LABEL[t]}
-                    </span>
-                  ))}
-              </span>
-              <span className="kinds">
-                {[...new Set(h.moments.map((m) => m.champion).filter(Boolean))].slice(0, 4).map((c) => (
-                  <ChampionIcon key={c} name={c} size={22} />
-                ))}
-                {[...new Map(h.moments.map((m) => [m.icon, m])).values()].map((m) => (
-                  <span key={m.icon} className={`chip ${m.kind}`} title={KIND_LABEL[m.kind]}>
-                    <MomentIcon icon={m.icon} />
-                  </span>
-                ))}
-              </span>
-              <span className="muted num">{Math.round(h.end - h.start)}s</span>
-            </button>
-            {canSeek && (
-              <button className="icon-btn" title="Edit as clip" onClick={() => onEdit(h)}>
-                <Scissors size={15} />
-              </button>
-            )}
-          </li>
-        ))}
-      </ul>
-      )}
-    </section>
-  );
-}
-
 function ClipList(props: {
   detail: GameDetail;
   playing: Clip | null;
@@ -1065,17 +981,20 @@ function ClipList(props: {
     });
 
   return (
-    <section className="card">
-      <div className="card-head">
-        <h2>Clips</h2>
-        {detail.videoPath && highlights.length > 0 && (
-          <button className="btn ghost" onClick={generate} disabled={busy}>
-            {busy ? "Cutting…" : hasAuto ? "Recreate" : "Create from highlights"}
-          </button>
-        )}
-      </div>
+    <section className="clips-sec">
+      <h4>
+        Clips
+        <span className="h4-right">
+          {detail.videoPath && highlights.length > 0 && (
+            <button className="link-btn" onClick={generate} disabled={busy}>
+              {busy ? "Cutting…" : hasAuto ? "Recreate" : "Create from highlights"}
+            </button>
+          )}
+          <span>{clips.length}</span>
+        </span>
+      </h4>
       {clips.length === 0 ? (
-        <p className="muted small">
+        <p className="muted small pane-note">
           {detail.videoPath
             ? "No clips yet. Cut your highlights into clips with the button above, or make your own with ✂."
             : "No recording to cut clips from."}
@@ -1227,13 +1146,13 @@ function NotesCard(props: {
   };
 
   return (
-    <section className="card notes-card">
-      <div className="card-head">
-        <h2>Notes</h2>
-        <span className={`small ${status === "saved" || status === "saving" ? "muted" : "error"}`}>
+    <section className="pane notes-card">
+      <h4>
+        Notes
+        <span className={status === "saved" || status === "saving" ? "" : "error"}>
           {status === "saving" ? "Saving…" : status === "saved" ? "" : `Not saved: ${status}`}
         </span>
-      </div>
+      </h4>
       <textarea
         className="input notes-text"
         placeholder="What went well, what to work on…"
@@ -1289,119 +1208,74 @@ function NotesCard(props: {
 }
 
 /** Both teams in lane order: yours on the left, the enemy on the right. */
-function TeamsCard({ teams, me }: { teams: { ally: string[]; enemy: string[] }; me: string | null }) {
+function TeamsPane({ teams, me }: { teams: { ally: string[]; enemy: string[] }; me: string | null }) {
   if (teams.ally.length <= 1 && teams.enemy.length === 0) return null;
   return (
-    <section className="card teams-card">
-      <h2>Teams</h2>
-      <div className="teams-grid">
+    <div className="pane">
+      <h4>Teams</h4>
+      <div className="teams">
         <div aria-label="Your team">
           {teams.ally.map((c, i) => (
-            <span key={i} className={`team-champ ${c === me ? "me" : ""}`} title={c}>
-              <ChampionIcon name={c} size={c === me ? 30 : 26} />
+            <span key={i} className={c === me ? "me" : ""} title={c}>
+              <ChampionIcon name={c} size={c === me ? 30 : 22} />
             </span>
           ))}
         </div>
-        <span className="faint small">vs</span>
         <div aria-label="Enemy team">
           {teams.enemy.map((c, i) => (
-            <span key={i} className="team-champ" title={c}>
-              <ChampionIcon name={c} size={26} />
+            <span key={i} title={c}>
+              <ChampionIcon name={c} size={22} />
             </span>
           ))}
         </div>
       </div>
-    </section>
+    </div>
   );
 }
 
-function StatsPanel({ detail: { record: r } }: { detail: GameDetail }) {
+/** Final items, keystone, runes and summoner spells (from the last live data). */
+function ItemsAndBuild({ detail: { record: r } }: { detail: GameDetail }) {
   const me: Json = r.liveSnapshot?.allPlayers?.find(
     (p: Json) => p.riotId === r.player || p.summonerName === r.player,
   );
-  const s: Json = r.eogStats?.localPlayer?.stats;
-  const scores: Json = me?.scores ?? {};
-  const lengthSec: number | undefined =
-    r.eogStats?.gameLength ?? r.liveSnapshot?.gameData?.gameTime ?? undefined;
-
-  const cs = s ? (s.MINIONS_KILLED ?? 0) + (s.NEUTRAL_MINIONS_KILLED ?? 0) : scores.creepScore;
-  const fmt = (n: number | undefined) => (n == null ? "—" : Math.round(n).toLocaleString());
-
-  const rows: [string, string][] = [
-    ["KDA", `${scores.kills ?? s?.CHAMPIONS_KILLED ?? "–"} / ${scores.deaths ?? s?.NUM_DEATHS ?? "–"} / ${scores.assists ?? s?.ASSISTS ?? "–"}`],
-    ["CS", cs == null ? "—" : `${cs}${lengthSec ? ` (${(cs / (lengthSec / 60)).toFixed(1)}/min)` : ""}`],
-    ["Gold", fmt(s?.GOLD_EARNED)],
-    ["Damage to champions", fmt(s?.TOTAL_DAMAGE_DEALT_TO_CHAMPIONS)],
-    ["Damage taken", fmt(s?.TOTAL_DAMAGE_TAKEN)],
-    ["Vision score", fmt(s?.VISION_SCORE ?? scores.wardScore)],
-    ...(s?.WARD_PLACED != null
-      ? ([["Wards placed / cleared", `${fmt(s.WARD_PLACED)} / ${fmt(s?.WARD_KILLED)}`], ["Control wards bought", fmt(s?.VISION_WARDS_BOUGHT_IN_GAME)]] as [string, string][])
-      : []),
-    ["Level", String(me?.level ?? s?.LEVEL ?? "—")],
-    ["Duration", lengthSec ? formatTime(lengthSec) : "—"],
-  ];
-
   const items: Json[] = (me?.items ?? []).filter((i: Json) => i.displayName);
   const runes = me?.runes;
   const spells = me?.summonerSpells;
-
+  if (items.length === 0 && !runes && !spells) return null;
   return (
-    <>
-      <section className="card">
-        <h2>Stats</h2>
-        <dl className="stats">
-          {rows.map(([k, v]) => (
-            <div key={k}>
-              <dt>{k}</dt>
-              <dd>{v}</dd>
-            </div>
-          ))}
-        </dl>
-        {!s && <p className="muted small">End-of-game stats weren't available; showing in-game data.</p>}
-      </section>
-
+    <div className="pane">
+      <h4>Build</h4>
       {items.length > 0 && (
-        <section className="card">
-          <h2>Items</h2>
-          <ul className="items">
-            {items.map((i) => (
-              <li key={i.slot}>
-                <ItemIcon id={i.itemID} name={i.displayName} />
-              </li>
-            ))}
-          </ul>
-        </section>
+        <ul className="items pane-body">
+          {items.map((i) => (
+            <li key={i.slot}>
+              <ItemIcon id={i.itemID} name={i.displayName} />
+            </li>
+          ))}
+        </ul>
       )}
-
-      {(runes || spells) && (
-        <section className="card">
-          <h2>Build</h2>
-          <dl className="stats">
-            {runes?.keystone && (
-              <div>
-                <dt>Keystone</dt>
-                <dd>{runes.keystone.displayName}</dd>
-              </div>
-            )}
-            {runes?.primaryRuneTree && (
-              <div>
-                <dt>Runes</dt>
-                <dd>
-                  {runes.primaryRuneTree.displayName} / {runes.secondaryRuneTree?.displayName}
-                </dd>
-              </div>
-            )}
-            {spells && (
-              <div>
-                <dt>Spells</dt>
-                <dd>
-                  {spells.summonerSpellOne?.displayName} + {spells.summonerSpellTwo?.displayName}
-                </dd>
-              </div>
-            )}
-          </dl>
-        </section>
+      {runes?.keystone && (
+        <div className="stat">
+          <span>Keystone</span>
+          <span>{runes.keystone.displayName}</span>
+        </div>
       )}
-    </>
+      {runes?.primaryRuneTree && (
+        <div className="stat">
+          <span>Runes</span>
+          <span>
+            {runes.primaryRuneTree.displayName} / {runes.secondaryRuneTree?.displayName}
+          </span>
+        </div>
+      )}
+      {spells && (
+        <div className="stat">
+          <span>Spells</span>
+          <span>
+            {spells.summonerSpellOne?.displayName} + {spells.summonerSpellTwo?.displayName}
+          </span>
+        </div>
+      )}
+    </div>
   );
 }
